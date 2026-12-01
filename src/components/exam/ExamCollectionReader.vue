@@ -335,6 +335,14 @@ watch(activeAudioSlot, () => { if (collection.value) void prepareAudio() })
 .column-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--text-muted); font-size: 9px; text-align: center; }.column-state strong { color: var(--text-secondary); font-size: 12px; }
 audio { display: none; }
 @media (max-width: 1050px) { .collection-reader-toolbar { align-items: flex-start; flex-wrap: wrap; }.title-group { flex-basis: calc(100% - 100px); }.tool-set { margin-left: auto; }.reader-main.compare { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }.reader-drawer { width: min(360px, 78vw); } }
+@media (max-width: 720px) {
+  .collection-reader-toolbar { padding: 8px 12px; gap: 8px; align-items: center; }
+  .title-group { flex: 1 1 80px; }
+  .tool-set { flex: 1 0 100%; justify-content: flex-start; margin-left: 0; }
+  .audio-line { flex-wrap: wrap; gap: 5px; padding: 6px 10px; }
+  .audio-controls { flex: 1 0 calc(100% - 54px); }
+  .audio-progress-shell, .audio-scrubber { min-width: 0; }
+}
 </style>
 
 

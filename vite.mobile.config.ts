@@ -20,7 +20,7 @@ function copyPdfjsAssets(): Plugin {
       const assetsDir = path.join(outDir, 'assets')
       mkdirSync(assetsDir, { recursive: true })
       copyFileSync(
-        path.join(pdfjsRoot, 'build', 'pdf.worker.min.mjs'),
+        path.join(pdfjsRoot, 'legacy', 'build', 'pdf.worker.min.mjs'),
         path.join(assetsDir, 'pdf.worker.min.mjs')
       )
       for (const directory of ['cmaps', 'standard_fonts']) {
@@ -50,14 +50,15 @@ export default defineConfig({
   },
   plugins: [vue(), copyPdfjsAssets()],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
-    }
+    alias: [
+      { find: /^pdfjs-dist$/, replacement: 'pdfjs-dist/legacy/build/pdf.mjs' },
+      { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) }
+    ]
   },
   build: {
     outDir: 'dist-mobile',
     emptyOutDir: true,
-    target: 'esnext',
+    target: ['chrome90', 'safari15'],
     sourcemap: false,
     rollupOptions: {
       output: {

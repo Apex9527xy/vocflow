@@ -1,10 +1,20 @@
 {
-  "version": "2.9.16",
-  "publishedAt": "2026-11-23",
-  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.16/VocFlow-2.9.16-update.zip",
+  "version": "2.9.17",
+  "publishedAt": "2026-12-01",
+  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.17/VocFlow-2.9.17-update.zip",
   "sha256": "",
   "payloadDir": "payload",
   "releaseNotes": [
+    {
+      "version": "2.9.17",
+      "date": "2026-12-01",
+      "title": "VocFlow 2.9.17",
+      "items": [
+        "美式和英式单词发音优先使用对应口音的系统语音，并优化在线音频切换。",
+        "手机底栏直接显示真题和文献阅读，修复本地文件选择和移动端 PDF 阅读兼容性。",
+        "修复新词与复习卡片翻面，直接显示释义和例句。"
+      ]
+    },
     {
       "version": "2.9.16",
       "date": "2026-11-23",

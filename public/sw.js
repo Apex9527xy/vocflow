@@ -1,15 +1,19 @@
-const CACHE_NAME = 'vocflow-mobile-v2.9.15'
+const CACHE_NAME = 'vocflow-mobile-v2.9.17'
 const APP_SHELL = ['./', './index.html', './manifest.webmanifest', './icon.png']
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)))
+  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(
+    APP_SHELL.map(path => new Request(path, { cache: 'reload' }))
+  )))
   self.skipWaiting()
 })
 
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))))
+      .then(keys => Promise.all(keys
+        .filter(key => key.startsWith('vocflow-mobile-') && key !== CACHE_NAME)
+        .map(key => caches.delete(key))))
       .then(() => self.clients.claim())
   )
 })

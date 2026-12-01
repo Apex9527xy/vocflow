@@ -1,6 +1,6 @@
 {
   "name": "vocflow",
-  "version": "2.9.16",
+  "version": "2.9.17",
   "description": "VocFlow - 智能英语词汇与句式学习工具",
   "main": "dist-electron/main.js",
   "type": "module",
@@ -34,6 +34,7 @@
     "mobile:assets": "capacitor-assets generate --android --ios --assetPath resources"
   },
   "dependencies": {
+    "fflate": "0.8.2",
     "pdfjs-dist": "4.0.379",
     "pinia": "^2.3.0",
     "sql.js": "^1.12.0",

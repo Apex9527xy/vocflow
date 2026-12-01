@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useUiStore } from '../../stores/ui.store'
 import NavIcon from './NavIcon.vue'
@@ -58,6 +58,12 @@ function restoreNavItems(): NavItem[] {
 }
 
 const navItems = ref<NavItem[]>(restoreNavItems())
+const mobilePrimaryPaths = new Set(['/', '/study', '/review', '/exam', '/literature'])
+const visibleNavItems = computed(() => {
+  if (!isMobile.value) return navItems.value
+  const primary = defaultNavItems.filter(item => mobilePrimaryPaths.has(item.path))
+  return [...primary, ...navItems.value.filter(item => !mobilePrimaryPaths.has(item.path))]
+})
 const draggingPath = ref('')
 const dragOverPath = ref('')
 
@@ -117,7 +123,7 @@ function handleNavClick(event: MouseEvent, item: NavItem): void {
 
     <div class="nav-items">
       <router-link
-        v-for="item in navItems"
+        v-for="item in visibleNavItems"
         :key="item.path"
         :to="item.path"
         class="nav-item"
@@ -365,8 +371,8 @@ function handleNavClick(event: MouseEvent, item: NavItem): void {
   }
 
   .nav-item {
-    flex: 0 0 64px;
-    min-width: 64px;
+    flex: 0 0 calc((100% - 16px) / 5);
+    min-width: 0;
     height: 54px;
     padding: 4px 3px;
     flex-direction: column;

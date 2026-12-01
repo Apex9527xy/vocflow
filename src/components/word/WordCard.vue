@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { playWordPronunciation, stopWordPronunciation, type PronunciationAccent } from '../../composables/useWordPronunciation'
 
 const props = defineProps<{
@@ -12,68 +12,82 @@ const props = defineProps<{
 const isFlipped = ref(false)
 const playingAccent = ref<'' | PronunciationAccent>('')
 const audioNotice = ref('')
+let playbackId = 0
+let noticeTimer: number | undefined
 
 function flip() {
   isFlipped.value = !isFlipped.value
 }
 
 async function speak(accent: PronunciationAccent = 'us') {
-  if (playingAccent.value === accent) { stopWordPronunciation(); playingAccent.value = ''; return }
-  playingAccent.value = accent
+  const id = ++playbackId
+  window.clearTimeout(noticeTimer)
   audioNotice.value = ''
-  try { await playWordPronunciation(props.word, accent) }
-  catch (error) { audioNotice.value = (error as Error).message || '发音播放失败'; window.setTimeout(() => { audioNotice.value = '' }, 2400) }
-  finally { if (playingAccent.value === accent) playingAccent.value = '' }
+  if (playingAccent.value === accent) {
+    stopWordPronunciation()
+    playingAccent.value = ''
+    return
+  }
+  playingAccent.value = accent
+  try {
+    await playWordPronunciation(props.word, accent)
+  } catch (error) {
+    if (id !== playbackId) return
+    audioNotice.value = (error as Error).message || '发音播放失败'
+    noticeTimer = window.setTimeout(() => { audioNotice.value = '' }, 2400)
+  } finally {
+    if (id === playbackId) playingAccent.value = ''
+  }
 }
+
+function resetCard() {
+  playbackId += 1
+  if (playingAccent.value) stopWordPronunciation()
+  playingAccent.value = ''
+  audioNotice.value = ''
+  window.clearTimeout(noticeTimer)
+  isFlipped.value = false
+}
+
+watch(() => props.word, resetCard)
+onBeforeUnmount(resetCard)
 
 defineExpose({ flip, speak })
 </script>
 
 <template>
-  <div class="word-card" :class="{ flipped: isFlipped }" @click="flip">
-    <div class="card-inner">
-      <div class="card-front">
-        <div class="word-display">{{ word }}</div>
-        <div class="phonetic-display">{{ phonetic }}</div>
-        <div class="word-audio-actions"><button class="speak-btn" :class="{ playing: playingAccent === 'us' }" @click.stop="speak('us')" title="美式发音">🔊 美</button><button class="speak-btn" :class="{ playing: playingAccent === 'uk' }" @click.stop="speak('uk')" title="英式发音">🔊 英</button></div><div v-if="audioNotice" class="audio-notice">{{ audioNotice }}</div>
-        <div class="flip-hint">点击翻转 · 空格键</div>
+  <div class="word-card" @click="flip">
+    <div v-if="!isFlipped" class="card-face">
+      <div class="word-display">{{ word }}</div>
+      <div class="phonetic-display">{{ phonetic }}</div>
+      <div class="word-audio-actions">
+        <button class="speak-btn" :class="{ playing: playingAccent === 'us' }" @click.stop="speak('us')" title="美式发音">🔊 美</button>
+        <button class="speak-btn" :class="{ playing: playingAccent === 'uk' }" @click.stop="speak('uk')" title="英式发音">🔊 英</button>
       </div>
-      <div class="card-back">
-        <div class="word-display small">{{ word }}</div>
-        <div class="meaning-display">{{ meaning || '暂无释义，请在查词中补充' }}</div>
-        <div v-if="example" class="example-display">{{ example }}</div>
-      </div>
+      <div v-if="audioNotice" class="audio-notice">{{ audioNotice }}</div>
+      <div class="flip-hint">点击翻转 · 空格键</div>
+    </div>
+    <div v-else class="card-face">
+      <div class="word-display small">{{ word }}</div>
+      <div class="meaning-display">{{ meaning || '暂无释义，请在查词中补充' }}</div>
+      <div v-if="example" class="example-display">{{ example }}</div>
     </div>
   </div>
 </template>
 
 <style scoped>
 .word-card {
-  perspective: 1000px;
+  display: grid;
   width: 100%;
   max-width: 480px;
-  height: 270px;
+  min-height: 270px;
   cursor: pointer;
   margin: 0 auto;
 }
 
-.card-inner {
+.card-face {
   position: relative;
-  width: 100%;
-  height: 100%;
-  transition: transform 0.5s cubic-bezier(0.4, 0, 0.2, 1);
-  transform-style: preserve-3d;
-}
-
-.word-card.flipped .card-inner {
-  transform: rotateY(180deg);
-}
-
-.card-front,
-.card-back {
-  position: absolute;
-  inset: 0;
-  backface-visibility: hidden;
+  min-width: 0;
   border-radius: var(--radius-xl);
   display: flex;
   flex-direction: column;
@@ -81,27 +95,18 @@ defineExpose({ flip, speak })
   justify-content: center;
   background: var(--bg-card);
   border: 1px solid var(--glass-border);
-  padding: 32px;
+  padding: 32px clamp(16px, 5vw, 32px);
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-lg);
 }
 
-.card-front::before,
-.card-back::before {
+.card-face::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
   background: var(--gradient-card);
   pointer-events: none;
-}
-
-.card-back {
-  transform: rotateY(180deg);
-}
-
-/* 翻面后背面内容保持正向可读，避免出现镜像/颠倒文字 */
-.card-back > * {
-  transform: translateZ(0);
 }
 
 .word-display {

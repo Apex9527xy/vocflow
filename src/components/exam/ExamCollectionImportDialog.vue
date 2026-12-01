@@ -323,7 +323,7 @@ watch(() => props.open, open => {
     <div v-if="open" class="collection-import-overlay" @click.self="close">
       <section class="collection-import-dialog">
         <header>
-          <div><span>EXAM RESOURCE IMPORT</span><h2>批量导入真题 PDF 与听力</h2><p>可多选文件或选择整个文件夹；当前板块一次最多 {{ pdfLimit }} 个 PDF。PDF 自动识别题干与解析，听力音频自动绑定到对应合集。</p></div>
+          <div><span>EXAM RESOURCE IMPORT</span><h2>批量导入真题 PDF 与听力</h2><p>{{ mobile ? '可多选 PDF 与听力文件' : '可多选文件或选择整个文件夹' }}，当前板块一次最多 {{ pdfLimit }} 个 PDF。PDF 自动识别题干与解析，听力音频自动绑定到对应合集。</p></div>
           <button class="close" :disabled="scanning || importing" @click="close">×</button>
         </header>
 

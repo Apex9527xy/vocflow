@@ -1,20 +1,24 @@
 export type PronunciationAccent = 'us' | 'uk'
 
-let activeAudio: HTMLAudioElement | null = null
-let activeObjectUrl = ''
-const audioMemoryCache = new Map<string, { audioBase64: string; mimeType: string }>()
+type PlaybackStarted = () => void
+type AudioData = { audioBase64: string; mimeType: string }
+type OnlineSource = (signal: AbortSignal, onStarted: PlaybackStarted) => Promise<void>
+
+const audioMemoryCache = new Map<string, AudioData>()
 const MAX_MEMORY_AUDIO = 80
+const ONLINE_START_TIMEOUT = 3500
+let activePlayback: AbortController | null = null
+
+function cancellation(): DOMException {
+  return new DOMException('发音已停止', 'AbortError')
+}
 
 export function stopWordPronunciation(): void {
-  if (activeAudio) {
-    activeAudio.pause()
-    activeAudio.src = ''
-    activeAudio = null
-  }
-  if (activeObjectUrl) {
-    URL.revokeObjectURL(activeObjectUrl)
-    activeObjectUrl = ''
-  }
+  activePlayback?.abort()
+}
+
+function accentLanguage(accent: PronunciationAccent): string {
+  return accent === 'us' ? 'en-US' : 'en-GB'
 }
 
 export function wordPronunciationUrl(word: string, accent: PronunciationAccent): string {
@@ -23,185 +27,183 @@ export function wordPronunciationUrl(word: string, accent: PronunciationAccent):
 }
 
 export function sentencePronunciationUrl(text: string, accent: PronunciationAccent): string {
-  const language = accent === 'us' ? 'en-US' : 'en-GB'
-  return `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${language}&q=${encodeURIComponent(text)}`
+  return `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${accentLanguage(accent)}&q=${encodeURIComponent(text)}`
 }
 
-function base64ToUint8Array(base64: string): Uint8Array {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-  return bytes
-}
-
-type PlaybackStarted = () => void
-
-async function playAudioElement(audio: HTMLAudioElement, rate: number, onStarted?: PlaybackStarted): Promise<void> {
-  audio.preload = 'auto'
-  audio.volume = 1
-  audio.playbackRate = Math.min(2, Math.max(0.5, rate))
-  activeAudio = audio
-  await new Promise<void>((resolve, reject) => {
-    let settled = false
-    let playing = false
-    const timer = window.setTimeout(() => {
-      if (!playing) finish(new Error('在线音频加载超时'))
-    }, 10000)
-    const finish = (error?: Error) => {
-      if (settled) return
-      settled = true
-      window.clearTimeout(timer)
-      audio.onplaying = null
-      audio.onended = null
-      audio.onerror = null
-      audio.onpause = null
-      if (activeAudio === audio) activeAudio = null
-      if (activeObjectUrl) {
-        URL.revokeObjectURL(activeObjectUrl)
-        activeObjectUrl = ''
-      }
+function playAudio(url: string, rate: number, signal: AbortSignal, onStarted: PlaybackStarted): Promise<void> {
+  if (signal.aborted) return Promise.reject(cancellation())
+  const audio = new Audio(url)
+  audio.playbackRate = rate
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => finish(new Error('在线音频加载超时')), ONLINE_START_TIMEOUT)
+    function finish(error?: unknown) {
+      window.clearTimeout(timeout)
+      signal.removeEventListener('abort', abort)
+      audio.onplaying = audio.onended = audio.onerror = audio.onpause = null
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
       if (error) reject(error)
       else resolve()
     }
+    const abort = () => finish(cancellation())
+    signal.addEventListener('abort', abort, { once: true })
     audio.onplaying = () => {
-      playing = true
-      window.clearTimeout(timer)
-      onStarted?.()
+      window.clearTimeout(timeout)
+      onStarted()
     }
     audio.onended = () => finish()
-    audio.onerror = () => finish(new Error('在线音频加载失败'))
     audio.onpause = () => finish()
-    void audio.play().catch(() => finish(new Error('无法播放在线音频')))
+    audio.onerror = () => finish(new Error('在线音频加载失败'))
+    void audio.play().catch(error => {
+      if (audio.onerror) finish(error)
+    })
   })
 }
 
-async function playDirectOnline(text: string, accent: PronunciationAccent, rate: number, onStarted?: PlaybackStarted): Promise<void> {
-  stopWordPronunciation()
-  const urls = text.includes(' ') || text.length > 24
-    ? [sentencePronunciationUrl(text, accent)]
-    : [wordPronunciationUrl(text, accent), sentencePronunciationUrl(text, accent)]
-  // 单词发音：有道与 Google 直连并行竞速，谁先开始播放就用谁，避免逐个排队等待。
-  if (urls.length === 1) {
-    const audio = new Audio(urls[0])
-    await playAudioElement(audio, rate, onStarted)
-    return
+async function playCachedAudio(data: AudioData, rate: number, signal: AbortSignal, onStarted: PlaybackStarted): Promise<void> {
+  const bytes = Uint8Array.from(atob(data.audioBase64), character => character.charCodeAt(0))
+  const url = URL.createObjectURL(new Blob([bytes], { type: data.mimeType }))
+  try {
+    await playAudio(url, rate, signal, onStarted)
+  } finally {
+    URL.revokeObjectURL(url)
   }
-  const attempts = urls.map(async (url) => {
-    const audio = new Audio(url)
-    await playAudioElement(audio, rate, onStarted)
-  })
-  await Promise.any(attempts)
 }
 
-async function playFetchedOnline(text: string, accent: PronunciationAccent, rate: number, onStarted?: PlaybackStarted): Promise<void> {
-  const cacheKey = `${accent}:${text}`
-  let cached = audioMemoryCache.get(cacheKey)
-  if (!cached) {
-    const result = await window.cet4Api.fetchTtsAudio({ text, accent })
-    if (!result.success || !result.audioBase64) throw new Error(result.message || '发音加载失败，请检查网络')
-    cached = { audioBase64: result.audioBase64, mimeType: result.mimeType || 'audio/mpeg' }
-    if (audioMemoryCache.size >= MAX_MEMORY_AUDIO) {
-      const oldest = audioMemoryCache.keys().next().value
-      if (oldest) audioMemoryCache.delete(oldest)
+function waitFor<T>(promise: Promise<T>, signal: AbortSignal, timeout: number): Promise<T> {
+  if (signal.aborted) return Promise.reject(cancellation())
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => finish(new Error('在线音频加载超时')), timeout)
+    const abort = () => finish(cancellation())
+    function finish(error?: unknown, result?: T) {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+      if (error) reject(error)
+      else resolve(result as T)
     }
-    audioMemoryCache.set(cacheKey, cached)
-  }
-  stopWordPronunciation()
-  const bytes = base64ToUint8Array(cached.audioBase64)
-  const audioBuffer = new ArrayBuffer(bytes.byteLength)
-  new Uint8Array(audioBuffer).set(bytes)
-  const blob = new Blob([audioBuffer], { type: cached.mimeType })
-  activeObjectUrl = URL.createObjectURL(blob)
-  const audio = new Audio(activeObjectUrl)
-  await playAudioElement(audio, rate, onStarted)
-}
-
-async function playOnlineText(text: string, accent: PronunciationAccent, rate: number, onStarted?: PlaybackStarted): Promise<void> {
-  let fetchedError: Error | null = null
-  // 浏览器直连音频不经过主进程 IPC，延迟最低；先并行直连，失败后再回退主进程云端 TTS。
-  try {
-    await playDirectOnline(text, accent, rate, onStarted)
-    return
-  } catch (directError) {
-    fetchedError = directError as Error
-  }
-  try {
-    await playFetchedOnline(text, accent, rate, onStarted)
-  } catch {
-    throw fetchedError || new Error('发音加载失败，请检查网络')
-  }
-}
-
-export async function playWordPronunciation(word: string, accent: PronunciationAccent, rate = 1): Promise<void> {
-  const text = String(word || '').trim()
-  if (!text) throw new Error('没有可播放的单词')
-  try {
-    await playOnlineText(text, accent, rate)
-  } catch {
-    throw new Error('发音加载失败，请检查网络')
-  }
-}
-
-async function systemVoices(): Promise<SpeechSynthesisVoice[]> {
-  const synth = window.speechSynthesis
-  if (!synth) return []
-  const existing = synth.getVoices()
-  if (existing.length) return existing
-  return new Promise(resolve => {
-    let settled = false
-    const finish = () => {
-      if (settled) return
-      settled = true
-      synth.onvoiceschanged = null
-      resolve(synth.getVoices())
-    }
-    synth.onvoiceschanged = finish
-    window.setTimeout(finish, 1500)
+    signal.addEventListener('abort', abort, { once: true })
+    void promise.then(result => finish(undefined, result), finish)
   })
 }
 
-async function playSystemSpeech(
-  text: string,
-  accent: PronunciationAccent,
-  rate: number,
-  onStarted?: PlaybackStarted
+async function playOnline(
+  text: string, accent: PronunciationAccent, rate: number, signal: AbortSignal, onStarted: PlaybackStarted
 ): Promise<void> {
-  const synth = window.speechSynthesis
-  if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
-    throw new Error('系统语音不可用')
-  }
-  const language = accent === 'us' ? 'en-US' : 'en-GB'
-  const voices = await systemVoices()
-  const englishVoices = voices.filter(item => item.lang.toLowerCase().startsWith('en'))
-  const femaleNames = ['aria', 'jenny', 'zira', 'hazel', 'sonia', 'michelle', 'eva', 'samantha', 'victoria', 'allison', 'ava', 'susan', 'karen', 'moira', 'female']
-  const voice = englishVoices.find(item => item.lang === language && femaleNames.some(name => item.name.toLowerCase().includes(name)))
-    || englishVoices.find(item => femaleNames.some(name => item.name.toLowerCase().includes(name)))
-    || englishVoices.find(item => item.lang === language)
-    || englishVoices.find(item => item.lang.startsWith(accent === 'us' ? 'en-US' : 'en-GB'))
-    || englishVoices[0]
-  const chunks = splitPronunciationText(text, 220)
-  if (!chunks.length) throw new Error('没有可播放的句子')
-  synth.cancel()
-  let started = false
-  for (const chunk of chunks) {
-    await new Promise<void>((resolve, reject) => {
-      const utterance = new SpeechSynthesisUtterance(chunk)
-      utterance.lang = language
-      utterance.rate = Math.min(2, Math.max(0.5, rate))
-      utterance.pitch = 1
-      utterance.volume = 1
-      if (voice) utterance.voice = voice
-      utterance.onstart = () => {
-        if (!started) {
-          started = true
-          onStarted?.()
-        }
+  if (signal.aborted) return
+  const key = `${accent}:${text}`
+  const cached = audioMemoryCache.get(key)
+  if (cached) return playCachedAudio(cached, rate, signal, onStarted)
+
+  const word = /^\S{1,24}$/.test(text)
+  const urls = word ? [wordPronunciationUrl(text, accent), sentencePronunciationUrl(text, accent)] : [sentencePronunciationUrl(text, accent)]
+  const sources: OnlineSource[] = urls.map(url => (attempt, started) => playAudio(url, rate, attempt, started))
+  const fetchTts = window.cet4Api?.fetchTtsAudio
+  if (!__VOCFLOW_MOBILE__ && fetchTts) {
+    sources.push(async (attempt, started) => {
+      await waitFor(new Promise<void>(resolve => window.setTimeout(resolve, 300)), attempt, 1000)
+      const result = await waitFor(fetchTts({ text, accent }), attempt, ONLINE_START_TIMEOUT)
+      if (!result.success || !result.audioBase64) throw new Error(result.message || '在线音频加载失败')
+      const data = { audioBase64: result.audioBase64, mimeType: result.mimeType || 'audio/mpeg' }
+      if (audioMemoryCache.size >= MAX_MEMORY_AUDIO) {
+        const oldestKey = audioMemoryCache.keys().next().value
+        if (oldestKey !== undefined) audioMemoryCache.delete(oldestKey)
       }
-      utterance.onend = () => resolve()
-      utterance.onerror = event => reject(new Error(event.error === 'interrupted' ? '系统朗读被中断' : '系统朗读失败'))
-      synth.speak(utterance)
+      audioMemoryCache.set(key, data)
+      await playCachedAudio(data, rate, attempt, started)
     })
   }
+
+  const attempts = sources.map(() => new AbortController())
+  const cancel = () => attempts.forEach(attempt => attempt.abort())
+  signal.addEventListener('abort', cancel, { once: true })
+  let winner = -1
+  try {
+    // Decide on the first audible source, rather than waiting for a clip to finish.
+    await Promise.any(sources.map((source, index) => source(attempts[index].signal, () => {
+      if (winner !== -1) return
+      winner = index
+      attempts.forEach((attempt, otherIndex) => {
+        if (otherIndex !== index) attempt.abort()
+      })
+      onStarted()
+    })))
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    cancel()
+  }
+}
+
+function systemVoice(accent: PronunciationAccent): SpeechSynthesisVoice | undefined {
+  const language = accentLanguage(accent).toLowerCase()
+  const voices = window.speechSynthesis?.getVoices().filter(voice => voice.lang.toLowerCase().replace('_', '-') === language)
+  return voices?.find(voice => voice.localService) ?? voices?.[0]
+}
+
+function playSystemSpeech(
+  text: string, accent: PronunciationAccent, rate: number, signal: AbortSignal, onStarted: PlaybackStarted,
+  voice = systemVoice(accent)
+): Promise<void> {
+  if (signal.aborted) return Promise.reject(cancellation())
+  const synth = window.speechSynthesis
+  if (!synth || typeof SpeechSynthesisUtterance === 'undefined') {
+    return Promise.reject(new Error('系统语音不可用'))
+  }
+  return new Promise((resolve, reject) => {
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.lang = accentLanguage(accent)
+    utterance.rate = rate
+    if (voice) utterance.voice = voice
+    const timeout = window.setTimeout(() => stop(new Error('系统语音启动超时')), 900)
+    function finish(error?: unknown) {
+      window.clearTimeout(timeout)
+      signal.removeEventListener('abort', abort)
+      utterance.onstart = utterance.onend = utterance.onerror = null
+      if (error) reject(error)
+      else resolve()
+    }
+    function stop(error: unknown) {
+      finish(error)
+      synth.cancel()
+    }
+    const abort = () => stop(cancellation())
+    signal.addEventListener('abort', abort, { once: true })
+    utterance.onstart = () => {
+      window.clearTimeout(timeout)
+      onStarted()
+    }
+    utterance.onend = () => finish()
+    utterance.onerror = () => finish(new Error('系统朗读失败'))
+    synth.speak(utterance)
+  })
+}
+
+async function playWithFallback(
+  text: string, accent: PronunciationAccent, rate: number, signal: AbortSignal, preferLocal: boolean,
+  onStarted: PlaybackStarted
+): Promise<void> {
+  const voice = systemVoice(accent)
+  const localFirst = preferLocal && voice?.localService
+  const providers = [
+    (started: PlaybackStarted) => playOnline(text, accent, rate, signal, started),
+    (started: PlaybackStarted) => playSystemSpeech(text, accent, rate, signal, started, voice)
+  ]
+  if (localFirst) providers.reverse()
+  let started = false
+  for (const play of providers) {
+    if (signal.aborted) return
+    try {
+      await play(() => {
+        started = true
+        onStarted()
+      })
+      return
+    } catch (error) {
+      if (signal.aborted) return
+      if (started) throw error
+    }
+  }
+  throw new Error('发音播放失败，请检查网络或系统语音设置')
 }
 
 function splitPronunciationText(text: string, maxLength = 180): string[] {
@@ -210,16 +212,10 @@ function splitPronunciationText(text: string, maxLength = 180): string[] {
   const sentences = normalized.match(/[^.!?]+[.!?]+(?:["'”’)\]]*)|[^.!?]+$/g) || [normalized]
   const chunks: string[] = []
   for (const sentence of sentences) {
-    const value = sentence.trim()
-    if (!value) continue
-    if (value.length <= maxLength) {
-      chunks.push(value)
-      continue
-    }
-    let remaining = value
+    let remaining = sentence.trim()
     while (remaining.length > maxLength) {
-      let cut = remaining.lastIndexOf(' ', maxLength)
-      if (cut < maxLength * 0.55) cut = maxLength
+      const lastSpace = remaining.lastIndexOf(' ', maxLength)
+      const cut = lastSpace >= maxLength * 0.55 ? lastSpace : maxLength
       chunks.push(remaining.slice(0, cut).trim())
       remaining = remaining.slice(cut).trim()
     }
@@ -228,33 +224,39 @@ function splitPronunciationText(text: string, maxLength = 180): string[] {
   return chunks
 }
 
-/**
- * 划选句子只使用在线 TTS：先尝试在线音频直连，再由主进程并发请求多个在线 TTS
- * 服务并返回内存音频。加载回调只会在首次真正开始播放时触发，便于 UI 结束转圈。
- */
-export async function playPronunciationSequence(
-  text: string,
-  accent: PronunciationAccent,
-  rate = 0.92,
+async function playChunks(
+  chunks: string[], accent: PronunciationAccent, rate: number, preferLocal: boolean,
   onPlaybackStarted?: PlaybackStarted
+): Promise<void> {
+  stopWordPronunciation()
+  const playback = new AbortController()
+  activePlayback = playback
+  let started = false
+  try {
+    for (const chunk of chunks) {
+      if (playback.signal.aborted) break
+      await playWithFallback(chunk, accent, Math.min(2, Math.max(0.5, rate)), playback.signal, preferLocal, () => {
+        if (started) return
+        started = true
+        onPlaybackStarted?.()
+      })
+    }
+  } finally {
+    if (activePlayback === playback) activePlayback = null
+  }
+}
+
+export async function playWordPronunciation(word: string, accent: PronunciationAccent, rate = 1): Promise<void> {
+  const text = String(word || '').trim()
+  if (!text) throw new Error('没有可播放的单词')
+  const singleWord = /^\S+$/.test(text)
+  await playChunks(singleWord ? [text] : splitPronunciationText(text), accent, rate, singleWord)
+}
+
+export async function playPronunciationSequence(
+  text: string, accent: PronunciationAccent, rate = 0.92, onPlaybackStarted?: PlaybackStarted
 ): Promise<void> {
   const chunks = splitPronunciationText(text)
   if (!chunks.length) throw new Error('没有可播放的句子')
-  let started = false
-  const notifyStarted = () => {
-    if (started) return
-    started = true
-    onPlaybackStarted?.()
-  }
-  try {
-    for (const chunk of chunks) {
-      await playOnlineText(chunk, accent, rate, notifyStarted)
-    }
-  } catch {
-    try {
-      await playSystemSpeech(text, accent, rate, notifyStarted)
-    } catch {
-      throw new Error('在线发音和系统语音均不可用，请检查网络或系统语音设置')
-    }
-  }
+  await playChunks(chunks, accent, rate, false, onPlaybackStarted)
 }

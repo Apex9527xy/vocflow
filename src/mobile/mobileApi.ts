@@ -143,65 +143,18 @@ async function deleteLiteratureBytes(id: number): Promise<void> {
   })
 }
 
-function decodeXmlEntities(value: string): string {
-  return value
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-}
-
-async function inflateRawAsync(compressed: Uint8Array): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('当前浏览器不支持解压 Word 文档，请使用桌面版导入该文件')
-  }
-  const sliced = compressed.slice()
-  const stream = new Blob([sliced.buffer.slice(sliced.byteOffset, sliced.byteOffset + sliced.byteLength)]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))
-  const buffer = await new Response(stream).arrayBuffer()
-  return new Uint8Array(buffer)
-}
-
-interface MobileDocxEntry { name: string; data: Uint8Array }
-
-async function readDocxEntries(buffer: Uint8Array): Promise<MobileDocxEntry[]> {
-  const entries: MobileDocxEntry[] = []
-  let p = 0
-  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-  while (p + 4 <= buffer.length && view.getUint32(p, true) === 0x04034b50) {
-    const method = view.getUint16(p + 8, true)
-    const compSize = view.getUint32(p + 18, true)
-    const nameLen = view.getUint16(p + 26, true)
-    const extraLen = view.getUint16(p + 28, true)
-    const name = new TextDecoder().decode(buffer.subarray(p + 30, p + 30 + nameLen))
-    const dataStart = p + 30 + nameLen + extraLen
-    const payload = buffer.subarray(dataStart, dataStart + compSize)
-    const data = method === 0 ? payload : await inflateRawAsync(payload)
-    entries.push({ name, data })
-    p = dataStart + compSize
-  }
-  return entries
-}
-
 async function extractDocxTextFromBytes(bytes: ArrayBuffer): Promise<string> {
-  const entries = await readDocxEntries(new Uint8Array(bytes))
-  const documentEntry = entries.find(entry => /^word\/document\.xml$/i.test(entry.name))
-  if (!documentEntry) throw new Error('DOCX 中缺少正文文件，可能不是有效的 Word 文档')
-  const xml = new TextDecoder('utf-8').decode(documentEntry.data)
-  const paragraphs: string[] = []
-  const paragraphMatches = xml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/gi)
-  for (const paragraphMatch of paragraphMatches) {
-    const paragraphXml = paragraphMatch[0]
-    const texts: string[] = []
-    for (const runMatch of paragraphXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi)) {
-      texts.push(decodeXmlEntities(runMatch[1]))
-    }
-    const line = texts.join('').replace(/\s+/g, ' ').trim()
-    if (line) paragraphs.push(line)
-  }
-  const contentText = paragraphs.join('\n\n').replace(/\u0000/g, '').trim()
+  const { unzipSync } = await import('fflate')
+  const documentPath = 'word/document.xml'
+  const files = unzipSync(new Uint8Array(bytes), { filter: entry => entry.name === documentPath })
+  if (!files[documentPath]) throw new Error('DOCX 中缺少正文文件，可能不是有效的 Word 文档')
+  const xml = new DOMParser().parseFromString(new TextDecoder().decode(files[documentPath]), 'application/xml')
+  const wordNamespace = xml.documentElement.namespaceURI || '*'
+  const paragraphs = Array.from(xml.getElementsByTagNameNS(wordNamespace, 'p'), paragraph => {
+    const runs = Array.from(paragraph.getElementsByTagNameNS(wordNamespace, 't'), run => run.textContent || '')
+    return runs.join('').replace(/\s+/g, ' ').trim()
+  })
+  const contentText = paragraphs.filter(Boolean).join('\n\n')
   if (!contentText) throw new Error('DOCX 中没有可读取的文字内容')
   return contentText
 }
@@ -297,72 +250,32 @@ function result(message = '该功能在移动版中暂不可用，请使用 Wind
   return { success: false, canceled: true, message }
 }
 
-// Open the browser's native file picker. On mobile WebViews this resolves to the
-// system file chooser; no Electron main-process dialog is involved.
-function pickBrowserFile(accept: string): Promise<{ file: File } | null> {
+function pickBrowserFiles(accept: string, multiple = true): Promise<File[]> {
   return new Promise(resolvePick => {
     const input = document.createElement('input')
     input.type = 'file'
     input.accept = accept
-    input.style.display = 'none'
-    const cleanup = () => {
-      input.removeEventListener('change', onChange)
-      input.remove()
-    }
-    const onChange = () => {
-      const file = input.files?.[0]
-      cleanup()
-      resolvePick(file ? { file } : null)
-    }
-    input.addEventListener('change', onChange)
-    // Some mobile WebViews only honour the picker if the element is briefly in
-    // the DOM; attach it, then trigger the click on the next frame.
-    document.body.appendChild(input)
-    window.setTimeout(() => {
-      const opened = input.click()
-      void opened
-    }, 0)
-    // If the user cancels, some browsers fire no change event; resolve null after
-    // the picker would have closed so we do not hang the UI indefinitely.
-    window.setTimeout(() => {
-      if (!input.files?.length) {
-        cleanup()
-        resolvePick(null)
-      }
-    }, 30_000)
-  })
-}
-
-// Multi-file picker for the exam batch import. Returns staged opaque ids that
-// stand in for desktop file paths; the service pulls bytes back out on save.
-function pickBrowserFiles(accept: string): Promise<File[]> {
-  return new Promise(resolvePick => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = accept
-    input.multiple = true
-    input.style.display = 'none'
-    const cleanup = () => {
-      input.removeEventListener('change', onChange)
-      input.remove()
-    }
-    const onChange = () => {
+    input.multiple = multiple
+    input.hidden = true
+    let focusTimer: number | undefined
+    const finish = () => {
       const files = Array.from(input.files || [])
-      cleanup()
+      window.clearTimeout(focusTimer)
+      window.removeEventListener('focus', onFocus)
+      input.remove()
       resolvePick(files)
     }
-    input.addEventListener('change', onChange)
+    const onFocus = () => {
+      // Older system pickers may return focus without firing a cancel event.
+      window.clearTimeout(focusTimer)
+      focusTimer = window.setTimeout(finish, 500)
+    }
+    input.addEventListener('change', finish, { once: true })
+    input.addEventListener('cancel', finish, { once: true })
+    window.addEventListener('focus', onFocus)
     document.body.appendChild(input)
-    window.setTimeout(() => {
-      const opened = input.click()
-      void opened
-    }, 0)
-    window.setTimeout(() => {
-      if (!input.files?.length) {
-        cleanup()
-        resolvePick([])
-      }
-    }, 30_000)
+    // Keep the click on the same stack as the user's tap for iOS WebKit.
+    input.click()
   })
 }
 
@@ -831,27 +744,27 @@ function createApi(): Record<string, any> {
   api.listLiterature = async () => literatureMetaList()
 
   api.chooseLiteratureFile = async () => {
-    const picked = await pickBrowserFile('.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-    if (!picked) return { canceled: true, message: '已取消选择文件' }
+    const [file] = await pickBrowserFiles('.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document', false)
+    if (!file) return { canceled: true, message: '已取消选择文件' }
     try {
-      const bytes = await picked.file.arrayBuffer()
-      const extension = picked.file.name.toLowerCase().endsWith('.docx') ? 'docx' : 'pdf'
+      const bytes = await file.arrayBuffer()
+      const extension = file.name.toLowerCase().endsWith('.docx') ? 'docx' : 'pdf'
       let contentText = ''
       if (extension === 'docx') {
         contentText = await extractDocxTextFromBytes(bytes)
       }
       const rows = await literatureMetaList()
       const id = Math.max(100000, ...rows.map(item => item.id + 1))
-      const title = picked.file.name.replace(/\.(pdf|docx)$/i, '').trim() || '未命名文献'
+      const title = file.name.replace(/\.(pdf|docx)$/i, '').trim() || '未命名文献'
       const item: MobileLiteratureMeta = {
         id,
         title,
         authors: '',
         year: '',
-        source: picked.file.name,
+        source: file.name,
         abstract: contentText.slice(0, 1200),
         content_text: contentText,
-        file_path: picked.file.name,
+        file_path: file.name,
         file_type: extension,
         created_at: new Date().toISOString(),
         size: bytes.byteLength
@@ -899,8 +812,7 @@ function createApi(): Record<string, any> {
     message: '浏览器版本无法选择文件夹，请直接选择 PDF 与听力文件。'
   })
   api.pickCollectionAudio = async () => {
-    const files = await pickBrowserFiles('.mp3,.wav,.m4a,.aac,.ogg,.flac,audio/*')
-    const file = files[0]
+    const [file] = await pickBrowserFiles('.mp3,.wav,.m4a,.aac,.ogg,.flac,audio/*', false)
     if (!file) return { success: true, canceled: true, filePath: '' }
     return { success: true, canceled: false, filePath: stageExamFiles([file])[0] }
   }
