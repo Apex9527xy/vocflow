@@ -54,7 +54,15 @@ const api = {
   clearLookupHistory: function() { return invokeIpc("lookupHistory:clear"); },
   getAppVersion: function() { return invokeIpc("update:getVersion"); },
   checkForUpdate: function(force) { return invokeIpc("update:check", force); },
+  getUpdateProgress: function() { return invokeIpc("update:getProgress"); },
+  prepareUpdate: function() { return invokeIpc("update:prepare"); },
+  cancelUpdate: function() { return invokeIpc("update:cancel"); },
   installUpdate: function() { return invokeIpc("update:install"); },
+  onUpdateProgress: function(callback) {
+    const listener = (_event, progress) => callback(progress);
+    ipcRenderer.on("update:progress", listener);
+    return () => ipcRenderer.removeListener("update:progress", listener);
+  },
 
   updateWordProgress: function(params) { return invokeIpc("study:updateProgress", params); },
 

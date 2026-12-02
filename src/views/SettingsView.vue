@@ -15,7 +15,7 @@ const wordBooks = ref<any[]>([])
 const appVersion = ref('1.0.0')
 const updateInfo = ref<any>(null)
 const checkingUpdate = ref(false)
-const { installingUpdate, updateMessage, setInstalling } = useUpdateState()
+const { updateInProgress, updateMessage, progress, openProgress, prepareUpdate } = useUpdateState()
 
 // 学习提醒
 const reminders = ref<any[]>([])
@@ -38,9 +38,7 @@ const visibleWordBooks = computed(() => wordBooks.value.filter(book => book.slug
 let updatePollId: number | undefined
 
 async function refreshUpdate(force = false) {
-  // While an install is in progress, do not re-query the manifest or overwrite
-  // the "正在下载并安装更新…" status. The updater restarts the app on finish.
-  if (installingUpdate.value) return
+  if (updateInProgress.value) return
   checkingUpdate.value = true
   updateMessage.value = ''
   try {
@@ -65,20 +63,19 @@ async function refreshUpdate(force = false) {
 }
 
 async function handleUpdateButton() {
-  if (installingUpdate.value) return
+  if (updateInProgress.value) {
+    openProgress()
+    return
+  }
   if (!hasUpdate.value) {
     await refreshUpdate(true)
     return
   }
-  setInstalling(true, '正在下载并安装更新…')
-  try {
-    const result = await window.cet4Api.installUpdate()
-    if (!result.success) {
-      setInstalling(false, result.message || '更新失败')
-    }
-  } catch {
-    setInstalling(false, '更新失败，请稍后重试')
+  if (__VOCFLOW_MOBILE__) {
+    updateMessage.value = '移动端请通过官网下载安装包，或刷新网页版。'
+    return
   }
+  await prepareUpdate(String(updateInfo.value.latestVersion || ''))
 }
 
 // 数据管理
@@ -593,14 +590,14 @@ benefit,益处,/ˈbenɪfɪt/,n.</pre>
       <div class="update-controls">
         <button
           class="update-btn"
-          :class="{ available: hasUpdate, installing: installingUpdate }"
-          :disabled="checkingUpdate || installingUpdate"
+          :class="{ available: hasUpdate || updateInProgress }"
+          :disabled="checkingUpdate && !updateInProgress"
           @click="handleUpdateButton"
         >
           <span v-if="hasUpdate" class="update-dot"></span>
           {{
-            installingUpdate
-              ? '正在安装…'
+            updateInProgress
+              ? '查看更新进度'
               : checkingUpdate
                 ? '正在检查…'
                 : hasUpdate
@@ -608,7 +605,7 @@ benefit,益处,/ˈbenɪfɪt/,n.</pre>
                   : '检查更新'
           }}
         </button>
-        <span class="update-message">{{ updateMessage }}</span>
+        <span class="update-message">{{ updateInProgress ? progress.message : updateMessage }}</span>
       </div>
 
       <div class="update-log-window">

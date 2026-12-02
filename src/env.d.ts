@@ -321,7 +321,11 @@ interface Cet4Api {
   clearLookupHistory: () => Promise<{ success: boolean }>
   getAppVersion: () => Promise<string>
   checkForUpdate: (force?: boolean) => Promise<any>
-  installUpdate: () => Promise<{ success: boolean; message: string }>
+  getUpdateProgress: () => Promise<import('../electron/ipc/update-core').UpdateProgress>
+  onUpdateProgress: (callback: (progress: import('../electron/ipc/update-core').UpdateProgress) => void) => () => void
+  prepareUpdate: () => Promise<import('../electron/ipc/update-core').UpdateActionResult>
+  cancelUpdate: () => Promise<import('../electron/ipc/update-core').UpdateActionResult>
+  installUpdate: () => Promise<import('../electron/ipc/update-core').UpdateActionResult>
   updateWordProgress: (params: {
     wordId: number
     familiarity: number

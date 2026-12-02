@@ -7,6 +7,7 @@ VocFlow 是面向 Windows、Android 和 iPhone 的英语词汇、真题阅读与
 - 官网：GitHub Pages 发布 `docs/` 静态站点。
 - PWA：官网构建时把移动版输出到 `docs/app/`，入口为 `https://vocflow.cc.cd/app/`。
 - 安装包：GitHub Releases 托管 Windows EXE、Android APK、未签名 iPhone IPA、PWA ZIP 与 SHA256。
+- 更新与启动广告配置：正式 Windows 客户端使用 `https://api.vocflow.cc.cd` 上的 Cloudflare Worker。Worker 从 GitHub Releases 读取更新清单和更新包，广告配置保存在 Worker 的 `AD_CONFIG_JSON` 变量中。客户端也可直接查询 GitHub Releases。
 - 客户端：不提供账号、云同步、远程课堂或内置留言入口；学习数据默认保存在设备本地。
 
 ## 本地开发
@@ -60,15 +61,14 @@ Android 正式签名建议在仓库 Actions Secrets 中设置：
 
 ## Windows 正式安装包
 
-正式用户构建必须指向真实 HTTPS API 域名：
+正式用户构建固定使用 Cloudflare Worker：
 
 ```powershell
-$env:VOCFLOW_CLOUD_URL = 'https://api.example.com'
 pnpm run dist:user:nsis
 pnpm run package:update
 ```
 
-构建脚本会拒绝空值、HTTP、IP 地址和示例占位域名。正式版本会生成安装包、覆盖式更新包、SHA256 与 `release/update.json`。
+正式版本会生成安装包、覆盖式更新包、SHA256 与 `release/update.json`。客户端可以在后台下载和校验更新包，准备好后由用户选择重启安装。
 
 ## 发布顺序
 

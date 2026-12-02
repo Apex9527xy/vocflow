@@ -1,6 +1,6 @@
 const fs = require('node:fs')
 const path = require('node:path')
-const { normalizeCloudEndpoint } = require('./cloud-endpoint.cjs')
+const { normalizeCloudEndpoint, resolveCloudEndpoint } = require('./cloud-endpoint.cjs')
 
 function assert(condition, message) {
   if (!condition) throw new Error(message)
@@ -159,7 +159,7 @@ function verifyPackagedUserBuild(appRoot, options = {}) {
 
 if (require.main === module) {
   const appRoot = process.argv[2] || path.join(process.cwd(), 'release', 'user-nsis', 'win-unpacked', 'resources', 'app')
-  const expectedEndpoint = String(process.env.VOCFLOW_CLOUD_URL || '').trim()
+  const expectedEndpoint = resolveCloudEndpoint(true)
   const result = verifyPackagedUserBuild(appRoot, { expectedEndpoint })
   console.log(`Packaged user build verified: ${result.packageJson.version} -> ${result.endpoint}`)
 }

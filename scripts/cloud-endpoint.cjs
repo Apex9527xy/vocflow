@@ -1,6 +1,7 @@
 const net = require('node:net')
 
 const LOCAL_ENDPOINT = 'http://127.0.0.1:8787'
+const WORKER_ENDPOINT = 'https://api.vocflow.cc.cd'
 const RESERVED_EXAMPLE_DOMAINS = new Set(['example.com', 'example.net', 'example.org'])
 const RESERVED_TLDS = new Set(['example', 'test', 'invalid', 'localhost'])
 const PLACEHOLDER_MARKERS = ['your-domain', 'yourdomain', 'replace-me', 'replace_me', 'changeme']
@@ -61,9 +62,9 @@ function normalizeCloudEndpoint(value, userBuild = false) {
 }
 
 function resolveCloudEndpoint(userBuild = false) {
+  if (userBuild) return WORKER_ENDPOINT
   const configured = String(process.env.VOCFLOW_CLOUD_URL || '').trim()
-  if (userBuild && !configured) return normalizeCloudEndpoint('', true)
-  return normalizeCloudEndpoint(configured || LOCAL_ENDPOINT, userBuild)
+  return normalizeCloudEndpoint(configured || LOCAL_ENDPOINT)
 }
 
 module.exports = {

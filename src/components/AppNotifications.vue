@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useUpdateState } from '../composables/useUpdateState'
 
 interface AppNotice {
   id: string
@@ -10,6 +11,7 @@ interface AppNotice {
 }
 
 const router = useRouter()
+const { updateInProgress } = useUpdateState()
 const notices = ref<AppNotice[]>([])
 const SEEN_UPDATE_KEY = 'vocflow.notifications.seen-update-key'
 let updatePoll = 0
@@ -29,6 +31,7 @@ function openNotice(notice: AppNotice): void {
 }
 
 async function checkUpdate(): Promise<void> {
+  if (updateInProgress.value) return
   try {
     const result = await window.cet4Api.checkForUpdate(false)
     if (!result?.hasUpdate) return

@@ -1,10 +1,19 @@
 {
-  "version": "2.9.17",
-  "publishedAt": "2026-12-01",
-  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.17/VocFlow-2.9.17-update.zip",
+  "version": "2.9.18",
+  "publishedAt": "2026-12-02",
+  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.18/VocFlow-2.9.18-update.zip",
   "sha256": "",
   "payloadDir": "payload",
   "releaseNotes": [
+    {
+      "version": "2.9.18",
+      "date": "2026-12-02",
+      "title": "VocFlow 2.9.18",
+      "items": [
+        "正式版固定使用 Cloudflare Worker 提供更新和广告配置。",
+        "Windows 更新新增进度弹窗，可以取消或转到后台，准备好后选择重启安装。"
+      ]
+    },
     {
       "version": "2.9.17",
       "date": "2026-12-01",

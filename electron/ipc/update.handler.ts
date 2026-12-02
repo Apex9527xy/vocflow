@@ -1,13 +1,18 @@
 import { app } from 'electron'
-import type { IpcMain } from 'electron'
+import type { IpcMain, WebContents } from 'electron'
 import { createHash } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
-import { inflateRawSync } from 'node:zlib'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
+import { promisify } from 'node:util'
+import { inflateRaw } from 'node:zlib'
 import { prepareCloudUpdateEndpoint } from '../cloud/cloud-sync'
 import {
   candidateFromManifest as candidateFromManifestCore,
@@ -27,8 +32,10 @@ import {
   validateDownloadUrl as validateDownloadUrlCore,
   validateRedirectUrl as validateRedirectUrlCore,
   type ReleaseEntry,
+  type UpdateActionResult,
   type UpdateCandidate,
   type UpdateManifest,
+  type UpdateProgress,
   type UpdateSource
 } from './update-core'
 
@@ -149,9 +156,12 @@ function localFeedManifest(): LocalFeedManifest | null {
   return null
 }
 
-async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown | null> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+async function fetchJson(url: string, timeoutMs = 5000, signal?: AbortSignal): Promise<unknown | null> {
   try {
     const separator = url.includes('?') ? '&' : '?'
     const response = await fetch(`${url}${separator}t=${Date.now()}`, {
@@ -160,7 +170,7 @@ async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown | null>
         'User-Agent': `VocFlow/${app.getVersion()}`,
         'X-GitHub-Api-Version': '2022-11-28'
       },
-      signal: controller.signal,
+      signal: requestSignal(timeoutMs, signal),
       cache: 'no-store'
     })
     if (!response.ok) return null
@@ -168,21 +178,17 @@ async function fetchJson(url: string, timeoutMs = 5000): Promise<unknown | null>
     return JSON.parse(await response.text())
   } catch {
     return null
-  } finally {
-    clearTimeout(timer)
   }
 }
 
-async function fetchText(url: string, timeoutMs = 5000): Promise<string | null> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+async function fetchText(url: string, signal?: AbortSignal): Promise<string | null> {
   try {
     const response = await fetch(url, {
       headers: {
         Accept: 'text/plain',
         'User-Agent': `VocFlow/${app.getVersion()}`
       },
-      signal: controller.signal,
+      signal: requestSignal(5000, signal),
       cache: 'no-store'
     })
     if (!response.ok) return null
@@ -190,8 +196,6 @@ async function fetchText(url: string, timeoutMs = 5000): Promise<string | null> 
     return await response.text()
   } catch {
     return null
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -209,13 +213,13 @@ function instructionsToNotes(release: GitHubRelease, version: string): ReleaseEn
   }]
 }
 
-async function fetchManifest(): Promise<UpdateCandidate | null> {
-  const payload = await fetchJson(REMOTE_UPDATE_URL)
+async function fetchManifest(signal?: AbortSignal): Promise<UpdateCandidate | null> {
+  const payload = await fetchJson(REMOTE_UPDATE_URL, 5000, signal)
   return candidateFromManifest(payload, 'manifest', REMOTE_UPDATE_URL)
 }
 
-async function fetchLatestGitHubRelease(): Promise<UpdateCandidate | null> {
-  const release = await fetchJson(GITHUB_LATEST_RELEASE_URL) as GitHubRelease | null
+async function fetchLatestGitHubRelease(signal?: AbortSignal): Promise<UpdateCandidate | null> {
+  const release = await fetchJson(GITHUB_LATEST_RELEASE_URL, 5000, signal) as GitHubRelease | null
   const version = normalizeVersion(release?.tag_name || '')
   if (!release || !version) return null
 
@@ -229,7 +233,7 @@ async function fetchLatestGitHubRelease(): Promise<UpdateCandidate | null> {
     const expectedChecksumName = `${expectedName}.sha256`
     const checksumAsset = assets.find(asset => String(asset.name || '').toLowerCase() === expectedChecksumName.toLowerCase())
     if (checksumAsset?.browser_download_url) {
-      const checksum = await fetchText(checksumAsset.browser_download_url)
+      const checksum = await fetchText(checksumAsset.browser_download_url, signal)
       sha256 = normalizeSha256(checksum?.match(/\b[a-f0-9]{64}\b/i)?.[0] || '')
     }
   }
@@ -244,19 +248,19 @@ async function fetchLatestGitHubRelease(): Promise<UpdateCandidate | null> {
   }, 'github-release', GITHUB_LATEST_RELEASE_URL)
 }
 
-async function fetchServerManifest(): Promise<UpdateCandidate | null> {
+async function fetchServiceManifest(signal?: AbortSignal): Promise<UpdateCandidate | null> {
   try {
     const endpoint = (await prepareCloudUpdateEndpoint()).replace(/\/+$/, '')
     if (!endpoint) return null
-    const payload = await fetchJson(`${endpoint}/api/app-update/manifest`, 4000) as { manifest?: unknown } | null
+    const payload = await fetchJson(`${endpoint}/api/app-update/manifest`, 4000, signal) as { manifest?: unknown } | null
     if (!payload) return null
-    return candidateFromManifest(payload.manifest || payload, 'server', `${endpoint}/`)
+    return candidateFromManifest(payload.manifest || payload, USER_BUILD ? 'worker' : 'server', `${endpoint}/`)
   } catch {
     return null
   }
 }
 
-async function fetchRemoteManifest(force = false): Promise<{
+async function fetchRemoteManifest(force = false, signal?: AbortSignal): Promise<{
   manifest: UpdateManifest | null
   source: UpdateSource
   available: boolean
@@ -265,12 +269,13 @@ async function fetchRemoteManifest(force = false): Promise<{
     return { manifest: cachedRemote.manifest, source: cachedRemote.source, available: true }
   }
 
-  const [manifest, githubRelease, serverManifest] = await Promise.all([
-    fetchManifest(),
-    fetchLatestGitHubRelease(),
-    fetchServerManifest()
+  const [manifest, githubRelease, serviceManifest] = await Promise.all([
+    fetchManifest(signal),
+    fetchLatestGitHubRelease(signal),
+    fetchServiceManifest(signal)
   ])
-  const candidates = [manifest, githubRelease, serverManifest].filter((item): item is UpdateCandidate => Boolean(item))
+  signal?.throwIfAborted()
+  const candidates = [manifest, githubRelease, serviceManifest].filter((item): item is UpdateCandidate => Boolean(item))
   const selected = selectCandidate(candidates)
   cachedRemote = selected ? { manifest: selected.manifest, source: selected.source } : null
   cachedAt = Date.now()
@@ -292,11 +297,11 @@ function mergeReleaseNotes(...groups: Array<ReleaseEntry[] | undefined>): Releas
   return [...merged.values()].sort((a, b) => compareVersions(b.version, a.version))
 }
 
-async function updateState(force = false): Promise<UpdateState> {
+async function updateState(force = false, signal?: AbortSignal): Promise<UpdateState> {
   const currentVersion = normalizeVersion(app.getVersion()) || app.getVersion()
   const local = localUpdateSourcesEnabled(USER_BUILD) ? localManifest() : null
   const feed = localUpdateSourcesEnabled(USER_BUILD) ? localFeedManifest() : null
-  const remote = await fetchRemoteManifest(force)
+  const remote = await fetchRemoteManifest(force, signal)
 
   const candidates: UpdateCandidate[] = []
   if (remote.manifest && remote.source !== 'none') {
@@ -330,8 +335,7 @@ async function updateState(force = false): Promise<UpdateState> {
   }
 }
 
-function writeUpdaterScript(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'vocflow-update-'))
+function writeUpdaterScript(directory: string): string {
   const scriptPath = join(directory, 'apply-update.ps1')
   const script = `param([int]$TargetPid,[string]$Source,[string]$Destination,[string]$Executable)
 $ErrorActionPreference = 'Stop'
@@ -374,7 +378,6 @@ try {
   Start-Process -FilePath $exe -WorkingDirectory $Destination
   Log-Update 'update installed and application restarted'
   if ($originalMoved) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
-  Remove-Item -LiteralPath $Source -Recurse -Force -ErrorAction SilentlyContinue
 } catch {
   Log-Update ('update failed: ' + $_.Exception.ToString())
   if ($originalMoved) {
@@ -389,46 +392,95 @@ try {
   if (Test-Path -LiteralPath $exe) {
     Start-Process -FilePath $exe -WorkingDirectory $Destination
   }
-  Remove-Item -LiteralPath $Source -Recurse -Force -ErrorAction SilentlyContinue
   exit 1
+} finally {
+  $workspace = Split-Path -Parent $PSCommandPath
+  if ((Split-Path -Leaf $workspace) -like 'vocflow-download-*') {
+    Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 `
   writeFileSync(scriptPath, `\uFEFF${script}`, 'utf8')
   return scriptPath
 }
 
-// Built-in ZIP reader/writer extraction on Node's zlib. The previous build used
-// a blocking `spawnSync('powershell.exe', Expand-Archive ...)` call to unpack the
-// update package; that froze the main process event loop on the ~47 MB archive,
-// which showed up as "程序未响应" and killed the install when the user/OS force
-// closed the window. We unpack with the runtime instead of shelling out.
-function unzipBufferToDir(buffer: Buffer, destDir: string): number {
-  let p = 0
+const inflate = promisify(inflateRaw)
+
+async function unzipBufferToDir(buffer: Buffer, destDir: string, signal: AbortSignal): Promise<void> {
+  let offset = 0
   let extracted = 0
-  const rootPrefix = resolve(destDir) + sep
-  while (p + 4 <= buffer.length && buffer.readUInt32LE(p) === 0x04034b50) {
-    const method = buffer.readUInt16LE(p + 8)
-    const compSize = buffer.readUInt32LE(p + 18)
-    const nameLen = buffer.readUInt16LE(p + 26)
-    const extraLen = buffer.readUInt16LE(p + 28)
-    const name = buffer.toString('utf8', p + 30, p + 30 + nameLen)
-    const dataStart = p + 30 + nameLen + extraLen
-    const payload = buffer.subarray(dataStart, dataStart + compSize)
-    const resolved = resolve(destDir, name)
-    if (!resolved.startsWith(rootPrefix)) {
-      throw new Error(`拒绝解压到目标目录之外：${name}`)
+  let totalSize = 0
+  while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
+    signal.throwIfAborted()
+    const flags = buffer.readUInt16LE(offset + 6)
+    const method = buffer.readUInt16LE(offset + 8)
+    const compressedSize = buffer.readUInt32LE(offset + 18)
+    const size = buffer.readUInt32LE(offset + 22)
+    const nameLength = buffer.readUInt16LE(offset + 26)
+    const extraLength = buffer.readUInt16LE(offset + 28)
+    const nameStart = offset + 30
+    const dataStart = nameStart + nameLength + extraLength
+    const dataEnd = dataStart + compressedSize
+    totalSize += size
+    if ((flags & 9) !== 0 || (method !== 0 && method !== 8)
+      || !nameLength || dataEnd > buffer.length || totalSize > MAX_UPDATE_BYTES) {
+      throw new Error('更新包的 ZIP 目录或压缩格式无效。')
+    }
+    const name = buffer.toString('utf8', nameStart, nameStart + nameLength)
+    const destination = resolve(destDir, name)
+    if (destination === resolve(destDir) || !isPathInside(destDir, destination)) {
+      throw new Error('更新包中存在无效的文件路径。')
     }
     if (!name.endsWith('/')) {
-      writeFileSync(resolved, method === 0 ? Buffer.from(payload) : inflateRawSync(payload))
+      const compressed = buffer.subarray(dataStart, dataEnd)
+      const content = method === 0 ? compressed : await inflate(compressed, { maxOutputLength: Math.max(1, size) })
+      if (content.length !== size) throw new Error('更新包中的文件长度无效。')
+      await mkdir(dirname(destination), { recursive: true })
+      await writeFile(destination, content, { signal })
       extracted += 1
     }
-    p = dataStart + compSize
+    offset = dataEnd
   }
   if (extracted === 0) throw new Error('更新包解压后未发现任何文件。')
-  return extracted
 }
 
-async function downloadToFile(url: string, destFile: string, signal: AbortSignal): Promise<string> {
+type DownloadProgress = (receivedBytes: number, totalBytes: number | null) => void
+
+async function writeArchive(
+  source: Readable, destFile: string, totalBytes: number | null, signal: AbortSignal, report: DownloadProgress
+): Promise<string> {
+  const hash = createHash('sha256')
+  let received = 0
+  let lastReport = 0
+  report(0, totalBytes)
+  await pipeline(source, async function* (chunks: AsyncIterable<Buffer>) {
+    for await (const chunk of chunks) {
+      received += chunk.length
+      if (received > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
+      hash.update(chunk)
+      const now = Date.now()
+      if (now - lastReport >= 100) {
+        lastReport = now
+        report(received, totalBytes)
+      }
+      yield chunk
+    }
+  }, createWriteStream(destFile), { signal })
+  report(received, totalBytes)
+  return hash.digest('hex')
+}
+
+async function downloadToFile(
+  url: string, destFile: string, signal: AbortSignal, report: DownloadProgress
+): Promise<string> {
+  if (url.startsWith('file:')) {
+    const file = fileURLToPath(url)
+    if (!existsSync(file) || !statSync(file).isFile()) throw new Error('本地更新包不存在。')
+    const size = statSync(file).size
+    if (size > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
+    return writeArchive(createReadStream(file), destFile, size, signal, report)
+  }
+
   const response = await fetch(url, {
     headers: {
       Accept: 'application/octet-stream',
@@ -437,55 +489,23 @@ async function downloadToFile(url: string, destFile: string, signal: AbortSignal
     signal,
     redirect: 'follow'
   })
-  if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
-  if (!validateRedirectUrl(response.url)) throw new Error('更新下载发生不安全跳转。')
-  const contentLength = Number(response.headers.get('content-length') || 0)
-  if (contentLength > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
-
-  // Stream the archive to disk instead of holding the whole 47 MB in a single
-  // in-memory buffer; hash it incrementally as bytes arrive.
-  const hash = createHash('sha256')
-  let total = 0
-  const writer = createWriteStream(destFile)
-  const pump = new Promise<void>((resolveStream, rejectStream) => {
-    writer.on('error', rejectStream)
-    writer.on('finish', resolveStream)
-  })
-
-  if (response.body) {
-    const reader = response.body.getReader()
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        const chunk = Buffer.from(value)
-        total += chunk.length
-        if (total > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
-        hash.update(chunk)
-        await new Promise<void>((resolveWrite, rejectWrite) => {
-          if (!writer.write(chunk)) writer.once('drain', resolveWrite)
-          else resolveWrite()
-          writer.once('error', rejectWrite)
-        })
-      }
-    } catch (error) {
-      reader.cancel().catch(() => undefined)
-      writer.destroy()
-      throw error
-    }
-  } else {
-    const buffer = Buffer.from(await response.arrayBuffer())
-    if (buffer.length > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
-    hash.update(buffer)
-    writer.write(buffer)
+  if (!response.ok || !validateRedirectUrl(response.url)) {
+    await response.body?.cancel()
+    if (!response.ok) throw new Error(`下载失败：HTTP ${response.status}`)
+    throw new Error('更新下载发生不安全跳转。')
   }
-  writer.end()
-  await pump
-  return hash.digest('hex')
+  const size = Number(response.headers.get('content-length'))
+  if (size > MAX_UPDATE_BYTES) {
+    await response.body?.cancel()
+    throw new Error('更新包超过允许大小。')
+  }
+  if (!response.body) throw new Error('服务器没有返回更新文件。')
+  const bytes = Number.isSafeInteger(size) && size > 0 && !response.headers.has('content-encoding') ? size : null
+  return writeArchive(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>), destFile, bytes, signal, report)
 }
 
-async function launchUpdater(source: string, destination: string, executable: string): Promise<void> {
-  const scriptPath = writeUpdaterScript()
+async function launchUpdater(directory: string, source: string, destination: string, executable: string): Promise<void> {
+  const scriptPath = writeUpdaterScript(directory)
   await new Promise<void>((resolveLaunch, rejectLaunch) => {
     const child = spawn('powershell.exe', [
       '-NoProfile',
@@ -508,7 +528,111 @@ async function launchUpdater(source: string, destination: string, executable: st
   })
 }
 
+interface PreparedUpdate {
+  directory: string
+  payload: string
+  appRoot: string
+}
+
 export function registerUpdateHandlers(ipcMain: IpcMain): void {
+  let progress: UpdateProgress = {
+    phase: 'idle', version: '', receivedBytes: 0, totalBytes: null, message: ''
+  }
+  let listener: WebContents | null = null
+  let controller: AbortController | null = null
+  let preparation: Promise<UpdateActionResult> | null = null
+  let prepared: PreparedUpdate | null = null
+  let waitingToQuit = false
+
+  function report(phase: UpdateProgress['phase'], message: string, details: Partial<UpdateProgress> = {}): void {
+    progress = { ...progress, ...details, phase, message }
+    if (listener && !listener.isDestroyed()) listener.send('update:progress', progress)
+  }
+
+  function removeStaging(directory: string): void {
+    try {
+      rmSync(directory, { recursive: true, force: true })
+    } catch (error) {
+      console.warn('清理临时更新文件失败:', error)
+    }
+  }
+
+  async function prepare(signal: AbortSignal): Promise<UpdateActionResult> {
+    let directory = ''
+    try {
+      const state = await updateState(true, signal)
+      signal.throwIfAborted()
+      const manifest = normalizeManifest(manifestFromUpdateState(state), REMOTE_UPDATE_URL)
+      if (!state.hasUpdate || !isInstallable(manifest)
+        || compareVersions(manifest.version, state.currentVersion) <= 0) {
+        throw new Error('当前没有通过完整性校验的可用更新。')
+      }
+
+      const appRoot = dirname(process.execPath)
+      if (isProtectedAppPath(appRoot)) {
+        throw new Error('当前为 Microsoft Store/MSIX 安装，请通过 Microsoft Store 或完整安装包更新。')
+      }
+      const downloadUrl = validateDownloadUrl(manifest.downloadUrl || '')
+      const sha256 = normalizeSha256(manifest.sha256)
+      const payloadDir = normalizePayloadDir(manifest.payloadDir)
+      if (!downloadUrl || !sha256 || !payloadDir) {
+        throw new Error('更新清单缺少必要校验信息。')
+      }
+
+      directory = mkdtempSync(join(tmpdir(), 'vocflow-download-'))
+      const zipPath = join(directory, 'VocFlow-update.zip')
+      const downloadSignal = requestSignal(15 * 60_000, signal)
+      let sourceLabel = '正在下载更新包…'
+      const onDownload: DownloadProgress = (receivedBytes, totalBytes) => {
+        if (!signal.aborted) report('downloading', sourceLabel, { receivedBytes, totalBytes, version: manifest.version })
+      }
+
+      let digest: string
+      try {
+        onDownload(0, null)
+        digest = await downloadToFile(downloadUrl, zipPath, downloadSignal, onDownload)
+      } catch (error) {
+        if (state.source !== 'worker' || downloadSignal.aborted) throw error
+        sourceLabel = '正在通过 GitHub 下载更新包…'
+        onDownload(0, null)
+        const fallback = `https://github.com/${GITHUB_REPOSITORY}/releases/download/v${manifest.version}/VocFlow-${manifest.version}-update.zip`
+        digest = await downloadToFile(fallback, zipPath, downloadSignal, onDownload)
+      }
+
+      signal.throwIfAborted()
+      report('verifying', '正在校验更新包…')
+      if (digest !== sha256) throw new Error('更新包 SHA256 校验失败。')
+
+      report('extracting', '正在解压并准备安装…')
+      const extractDir = join(directory, 'extracted')
+      await unzipBufferToDir(await readFile(zipPath, { signal }), extractDir, signal)
+
+      const payload = resolve(extractDir, payloadDir)
+      if (!isPathInside(extractDir, payload)) throw new Error('更新包目录无效。')
+      if (packageVersionFromPayload(payload) !== manifest.version) {
+        throw new Error('更新包内应用版本与清单不一致。')
+      }
+      if (!existsSync(join(payload, 'resources', 'app', 'dist-electron', 'main.js'))) {
+        throw new Error('更新包缺少应用主进程文件。')
+      }
+      signal.throwIfAborted()
+      prepared = { directory, payload, appRoot }
+      report('ready', '更新已准备好，重启后完成安装。')
+      return { success: true, message: progress.message }
+    } catch (error) {
+      if (directory) removeStaging(directory)
+      if (signal.aborted) {
+        report('cancelled', '已取消更新。')
+      } else {
+        const message = (error as Error).name === 'TimeoutError'
+          ? '下载更新超时，请稍后重试。'
+          : (error as Error).message
+        report('error', message || '准备更新失败。')
+      }
+      return { success: false, message: progress.message }
+    }
+  }
+
   ipcMain.handle('update:getVersion', () => app.getVersion())
 
   ipcMain.handle('update:check', async (_event, force?: boolean) => {
@@ -525,78 +649,64 @@ export function registerUpdateHandlers(ipcMain: IpcMain): void {
     }
   })
 
+  ipcMain.handle('update:getProgress', event => {
+    listener = event.sender
+    return progress
+  })
+
+  ipcMain.handle('update:prepare', event => {
+    listener = event.sender
+    if (preparation) return preparation
+    if (prepared || progress.phase === 'installing') return { success: true, message: progress.message }
+    controller = new AbortController()
+    report('checking', '正在检查更新包…', { version: '', receivedBytes: 0, totalBytes: null })
+    preparation = prepare(controller.signal).finally(() => {
+      controller = null
+      preparation = null
+    })
+    return preparation
+  })
+
+  ipcMain.handle('update:cancel', () => {
+    if (progress.phase === 'installing') return { success: false, message: '应用正在重启安装。' }
+    if (controller && !controller.signal.aborted) {
+      report('cancelling', '正在取消更新…')
+      controller.abort()
+    } else if (prepared) {
+      removeStaging(prepared.directory)
+      prepared = null
+      report('cancelled', '已取消更新。')
+    }
+    return { success: true, message: progress.message }
+  })
+
   ipcMain.handle('update:install', async () => {
-    const state = await updateState(true)
-    const manifest = normalizeManifest(manifestFromUpdateState(state), REMOTE_UPDATE_URL)
-    if (!state.hasUpdate || !isInstallable(manifest)) {
-      return { success: false, message: '当前没有通过完整性校验的可用更新。' }
+    if (!prepared || progress.phase !== 'ready') {
+      return { success: false, message: '更新包尚未准备好。' }
     }
-    if (compareVersions(manifest.version, state.currentVersion) <= 0) {
-      return { success: false, message: '更新版本无效，已取消安装。' }
-    }
-
-    const appRoot = dirname(process.execPath)
-    if (isProtectedAppPath(appRoot)) {
-      return {
-        success: false,
-        message: '当前为 Microsoft Store/MSIX 安装，应用目录受系统保护，不能覆盖更新。请通过 Microsoft Store 更新，或安装最新完整安装包。'
-      }
-    }
-
-    const downloadUrl = validateDownloadUrl(manifest.downloadUrl || '')
-    const sha256 = normalizeSha256(manifest.sha256)
-    const payloadDir = normalizePayloadDir(manifest.payloadDir)
-    if (!downloadUrl || !sha256 || !payloadDir) {
-      return { success: false, message: '更新清单缺少必要校验信息，已取消安装。' }
-    }
-
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 300_000)
-    const directory = mkdtempSync(join(tmpdir(), 'vocflow-download-'))
-    const zipPath = join(directory, 'VocFlow-update.zip')
-    let cleaned = false
-    const cleanup = () => {
-      if (cleaned) return
-      cleaned = true
-      try { rmSync(directory, { recursive: true, force: true }) } catch { /* ignore */ }
-    }
+    report('installing', '正在重启 VocFlow 完成安装…')
     try {
-      let actual: string
-      if (downloadUrl.startsWith('file:')) {
-        const file = fileURLToPath(downloadUrl)
-        if (!existsSync(file) || !statSync(file).isFile()) throw new Error('本地更新包不存在。')
-        if (statSync(file).size > MAX_UPDATE_BYTES) throw new Error('更新包超过允许大小。')
-        const buffer = readFileSync(file)
-        writeFileSync(zipPath, buffer)
-        actual = createHash('sha256').update(buffer).digest('hex')
-      } else {
-        actual = await downloadToFile(downloadUrl, zipPath, controller.signal)
-      }
-      if (actual !== sha256) throw new Error('更新包 SHA256 校验失败。')
-
-      const extractDir = join(directory, 'extracted')
-      const archive = readFileSync(zipPath)
-      unzipBufferToDir(archive, extractDir)
-
-      const payload = resolve(extractDir, payloadDir)
-      if (!isPathInside(extractDir, payload)) throw new Error('更新包目录无效。')
-      if (packageVersionFromPayload(payload) !== manifest.version) {
-        throw new Error('更新包内应用版本与清单不一致。')
-      }
-      if (!existsSync(join(payload, 'resources', 'app', 'dist-electron', 'main.js'))) {
-        throw new Error('更新包缺少应用主进程文件。')
-      }
-
-      // Keep the staged payload for the updater script; the temp dir is removed
-      // by the updater after it finishes replacing files.
-      await launchUpdater(payload, appRoot, basename(process.execPath))
+      await launchUpdater(prepared.directory, prepared.payload, prepared.appRoot, basename(process.execPath))
+      prepared = null
       setTimeout(() => app.quit(), 900)
-      return { success: true, message: '更新已下载并校验，应用即将重启完成安装。' }
+      return { success: true, message: progress.message }
     } catch (error) {
-      cleanup()
-      return { success: false, message: (error as Error).message }
-    } finally {
-      clearTimeout(timer)
+      report('ready', `无法启动安装：${(error as Error).message}。请重试。`)
+      return { success: false, message: progress.message }
+    }
+  })
+
+  app.on('before-quit', event => {
+    if (progress.phase === 'installing') return
+    if (preparation) {
+      event.preventDefault()
+      if (waitingToQuit) return
+      waitingToQuit = true
+      controller?.abort()
+      void preparation.finally(() => app.quit())
+    } else if (prepared) {
+      removeStaging(prepared.directory)
+      prepared = null
     }
   })
 }

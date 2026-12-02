@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { UpdateProgress } from './ipc/update-core'
 
 function toIpcValue(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
   if (value === null || typeof value !== 'object') return value
@@ -62,7 +63,15 @@ api.clearLookupHistory = () => invokeIpc('lookupHistory:clear')
 // 软件更新
 api.getAppVersion = () => invokeIpc('update:getVersion')
 api.checkForUpdate = (force?: boolean) => invokeIpc('update:check', force)
+api.getUpdateProgress = () => invokeIpc('update:getProgress')
+api.prepareUpdate = () => invokeIpc('update:prepare')
+api.cancelUpdate = () => invokeIpc('update:cancel')
 api.installUpdate = () => invokeIpc('update:install')
+api.onUpdateProgress = (callback: (progress: UpdateProgress) => void) => {
+  const listener = (_event: Electron.IpcRendererEvent, progress: UpdateProgress) => callback(progress)
+  ipcRenderer.on('update:progress', listener)
+  return () => ipcRenderer.removeListener('update:progress', listener)
+}
 
 // 学习记录
 api.updateWordProgress = (params: { wordId: number; familiarity: number; correct: boolean }) =>

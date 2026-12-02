@@ -18,15 +18,29 @@ export interface UpdateManifest {
   releaseNotes?: ReleaseEntry[]
 }
 
-export type UpdateSource = 'manifest' | 'github-release' | 'server' | 'local-feed' | 'local' | 'none'
+export type UpdateSource = 'worker' | 'manifest' | 'github-release' | 'server' | 'local-feed' | 'local' | 'none'
 
 export interface UpdateCandidate {
   manifest: UpdateManifest
   source: Exclude<UpdateSource, 'none'>
 }
 
+export interface UpdateProgress {
+  phase: 'idle' | 'checking' | 'downloading' | 'verifying' | 'extracting' | 'cancelling' | 'cancelled' | 'ready' | 'installing' | 'error'
+  version: string
+  receivedBytes: number
+  totalBytes: number | null
+  message: string
+}
+
+export interface UpdateActionResult {
+  success: boolean
+  message: string
+}
+
 export const SHA256_PATTERN = /^[a-f0-9]{64}$/i
 export const SOURCE_RANK: Record<Exclude<UpdateSource, 'none'>, number> = {
+  worker: 6,
   manifest: 5,
   'github-release': 4,
   server: 3,

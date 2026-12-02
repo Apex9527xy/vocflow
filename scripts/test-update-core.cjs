@@ -36,6 +36,7 @@ try {
   fs.writeFileSync(compiledFile, compiled.outputText, 'utf8')
   const core = require(compiledFile)
   const cloudEndpoint = require(path.join(root, 'scripts', 'cloud-endpoint.cjs'))
+  assert.equal(cloudEndpoint.resolveCloudEndpoint(true), 'https://api.vocflow.cc.cd')
 
   assert.throws(() => cloudEndpoint.normalizeCloudEndpoint('', true), /缺少 VOCFLOW_CLOUD_URL/)
   assert.throws(() => cloudEndpoint.normalizeCloudEndpoint('http://cloud.example.com', true), /必须使用 HTTPS/)
