@@ -6,13 +6,23 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
-async function waitForFile(file) {
+async function waitFor(predicate, description) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    if (fs.existsSync(file)) return
+    if (predicate()) return
     await delay(50)
   }
-  throw new Error(`Timed out waiting for ${file}`)
+  throw new Error(`Timed out waiting for ${description}`)
+}
+
+function hasExited(pid) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    if (error.code === 'ESRCH') return true
+    throw error
+  }
 }
 
 async function launchAndExit([workspace, payload, appRoot, executable, attempt]) {
@@ -26,7 +36,8 @@ async function launchAndExit([workspace, payload, appRoot, executable, attempt])
     stdio: 'ignore'
   })
   await once(helper, 'spawn')
-  await waitForFile(path.join(workspace, `updater-${attempt}-ready`))
+  const ready = path.join(workspace, `updater-${attempt}-ready`)
+  await waitFor(() => fs.existsSync(ready), 'the updater to stage the new app')
   const installed = path.join(appRoot, 'resources', 'app', 'package.json')
   assert.equal(JSON.parse(fs.readFileSync(installed, 'utf8')).version, '1.0.0')
   fs.writeFileSync(path.join(workspace, `updater-${attempt}-commit`), 'install')
@@ -61,7 +72,10 @@ async function test() {
       const { app } = require('electron')
       app.setPath('userData', ${JSON.stringify(userData)})
       app.whenReady().then(() => {
-        require('node:fs').writeFileSync(${JSON.stringify(started)}, app.getVersion())
+        const fs = require('node:fs')
+        const marker = ${JSON.stringify(started)}
+        fs.writeFileSync(marker + '.tmp', JSON.stringify({ version: app.getVersion(), pid: process.pid }))
+        fs.renameSync(marker + '.tmp', marker)
         app.quit()
       })
     `)
@@ -74,12 +88,15 @@ async function test() {
     ], { env: { ...process.env, TEMP: temp, TMP: temp }, stdio: 'inherit', windowsHide: true })
     const [exitCode] = await once(parent, 'exit')
     assert.equal(exitCode, 0)
-    await waitForFile(started)
-    assert.equal(fs.readFileSync(started, 'utf8'), '2.0.0')
+    await waitFor(() => fs.existsSync(started), 'the replacement app to start')
+    const relaunched = JSON.parse(fs.readFileSync(started, 'utf8'))
+    assert.equal(relaunched.version, '2.0.0')
     assert.equal(JSON.parse(fs.readFileSync(path.join(installed, 'package.json'), 'utf8')).version, '2.0.0')
+    await waitFor(() => hasExited(relaunched.pid), 'the replacement app to exit')
+    await waitFor(() => !fs.existsSync(workspace), 'the updater to finish cleanup')
     console.log('Windows update replaced the original app directory and restarted the executable at version 2.0.0.')
   } finally {
-    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+    await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
   }
 }
 
