@@ -1,4 +1,5 @@
-﻿import packageJson from '../../package.json'
+import { translateSentences } from '../lib/sentenceTranslation'
+import packageJson from '../../package.json'
 import cet4Core from '../../resources/wordbooks/cet4-core.json'
 import { stageExamFiles } from './exam/stage'
 import * as examImport from './exam/importService'
@@ -303,27 +304,6 @@ async function onlineLookup(query: string): Promise<any | null> {
     }
   } catch {
     return null
-  }
-}
-
-async function translateSentences(sentences: string[]): Promise<any> {
-  const source = Array.isArray(sentences) ? sentences.map(item => String(item || '').trim()).filter(Boolean) : []
-  if (!source.length) return { translations: [], fullTranslation: '', speakUrl: '' }
-  try {
-    const translations = await Promise.all(source.slice(0, 12).map(async sentence => {
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sentence)}&langpair=en%7Czh-CN`
-      const response = await fetch(url)
-      if (!response.ok) return ''
-      const payload = await response.json() as any
-      return String(payload?.responseData?.translatedText || '').trim()
-    }))
-    return {
-      translations,
-      fullTranslation: translations.filter(Boolean).join('\n'),
-      speakUrl: ''
-    }
-  } catch {
-    return { translations: [], fullTranslation: '', speakUrl: '' }
   }
 }
 

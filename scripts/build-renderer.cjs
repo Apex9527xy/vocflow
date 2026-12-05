@@ -255,9 +255,10 @@ async function main() {
   fs.mkdirSync(assetsRoot, { recursive: true })
   fs.rmSync(path.join(assetsRoot, 'chunks'), { recursive: true, force: true })
   fs.rmSync(path.join(assetsRoot, 'app.js'), { force: true })
+  fs.rmSync(path.join(assetsRoot, 'icon.png'), { force: true })
   fs.copyFileSync(
     path.join(root, 'resources', 'icon.png'),
-    path.join(distRoot, 'assets', 'icon.png')
+    path.join(distRoot, 'icon.png')
   )
   fs.cpSync(
     path.join(root, 'resources', 'ocr'),
@@ -307,7 +308,7 @@ async function main() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/png" href="./assets/icon.png" />
+    <link rel="icon" type="image/png" href="./icon.png" />
     <title>VocFlow</title>
     <link rel="stylesheet" href="./assets/style.css" />
   </head>

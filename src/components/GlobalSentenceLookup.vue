@@ -43,7 +43,7 @@ let removeOllamaProgressListener: (() => void) | null = null
 const selectedLocalInstalled = computed(() => !aiIsLocal.value || installedLocalModels.value.includes(aiProvider.value))
 const translations = ref<string[]>([])
 const fullTranslation = ref('')
-const speakUrl = ref('')
+const translationLoading = ref(false)
 const position = ref({ left: 0, top: 0 })
 const anchor = ref({ left: 0, right: 0, top: 0, bottom: 0 })
 const playing = ref(false)
@@ -96,7 +96,6 @@ interface PdfCaretPoint {
 
 let selectionGesture: { x: number; y: number; pointerId: number; pdfStart: PdfCaretPoint | null } | null = null
 let outsideCloseSuppressedUntil = 0
-let currentAudio: HTMLAudioElement | null = null
 let dictionaryPromise: Promise<Map<string, DictionaryEntry>> | null = null
 
 const sourceText = computed(() => analyses.value.map(item => item.text).join(' '))
@@ -393,18 +392,34 @@ function close(): void {
   analyses.value = []
   translations.value = []
   fullTranslation.value = ''
-  speakUrl.value = ''
+  translationLoading.value = false
   playing.value = false
   copied.value = false
   aiLoading.value = false
   aiMessage.value = ''
   aiLastError.value = ''
   requestId += 1
-  if (currentAudio) {
-    currentAudio.pause()
-    currentAudio = null
-  }
   stopSpeaking()
+}
+
+async function loadTranslation(id = requestId): Promise<void> {
+  const sentences = analyses.value.map(item => item.text)
+  if (!sentences.length) return
+  translationLoading.value = true
+  try {
+    const translation = await window.cet4Api.translateSelection(sentences)
+    if (id !== requestId || !translation) return
+    translations.value = sentences.map((_, index) => translation.translations[index] || translations.value[index] || '')
+    fullTranslation.value = translations.value.filter(Boolean).join('\n')
+  } catch {
+    // Keep any existing translations visible when a retry is unavailable.
+  } finally {
+    if (id === requestId) {
+      translationLoading.value = false
+      await nextTick()
+      positionCard()
+    }
+  }
 }
 
 async function openSelection(text: string, rect: DOMRect): Promise<void> {
@@ -416,7 +431,7 @@ async function openSelection(text: string, rect: DOMRect): Promise<void> {
   analyses.value = []
   translations.value = []
   fullTranslation.value = ''
-  speakUrl.value = ''
+  translationLoading.value = false
   loading.value = true
   visible.value = true
   copied.value = false
@@ -435,14 +450,8 @@ async function openSelection(text: string, rect: DOMRect): Promise<void> {
       close()
       return
     }
-    const translation = typeof window.cet4Api.translateSelection === 'function'
-      ? await window.cet4Api.translateSelection(sentences).catch(() => null)
-      : null
     if (id !== requestId) return
     analyses.value = sentences.map(sentence => analyzeCached(sentence, dictionary))
-    translations.value = Array.isArray(translation?.translations) ? translation.translations : []
-    fullTranslation.value = translation?.fullTranslation || ''
-    speakUrl.value = translation?.speakUrl || ''
   } catch {
     if (id !== requestId) return
     const dictionary = await loadDictionary().catch(() => new Map<string, DictionaryEntry>())
@@ -451,6 +460,7 @@ async function openSelection(text: string, rect: DOMRect): Promise<void> {
     analyses.value = sentences.map(sentence => analyzeCached(sentence, dictionary))
   } finally {
     if (id === requestId) {
+      if (analyses.value.length) void loadTranslation(id)
       loading.value = false
       await nextTick()
       positionCard()
@@ -890,15 +900,17 @@ onUnmounted(() => {
         <div v-if="speechNotice" class="speech-notice">{{ speechNotice }}</div>
         <div v-if="loading" class="sentence-loading">
           <span class="sentence-spinner"></span>
-          <span>正在翻译并分析句子结构…</span>
+          <span>正在分析句子结构…</span>
         </div>
 
         <template v-else>
           <section class="sentence-section translation-panel">
             <div class="sentence-section-title">中文释义</div>
             <div v-if="fullTranslation" class="translation-text">{{ fullTranslation }}</div>
-            <div v-else class="translation-unavailable">
-              在线翻译暂不可用，但下方仍会显示本地句式分析。
+            <div v-if="translationLoading" class="translation-unavailable" role="status">正在获取中文释义…</div>
+            <div v-else-if="!fullTranslation || translations.some(text => !text)" class="translation-unavailable" role="status">
+              {{ fullTranslation ? '部分句子暂未取得释义。' : '暂未取得中文释义。' }}
+              <button type="button" @click="loadTranslation()">重试翻译</button>
             </div>
           </section>
 
@@ -1248,6 +1260,11 @@ onUnmounted(() => {
   color: var(--text-secondary);
   background: var(--bg-secondary);
   font-size: 12px;
+}
+.translation-unavailable button {
+  margin-left: 8px;
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .grammar-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }

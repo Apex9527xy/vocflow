@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url'
 import { initDatabase, saveDatabase } from './database/connection'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
+const windowIcon = join(__dirname, process.platform === 'win32' ? '../resources/icon.ico' : '../resources/icon.png')
 
 app.setName('VocFlow')
 app.setAppUserModelId('com.vocflow.app')
@@ -141,6 +142,7 @@ async function createSplashWindow(): Promise<void> {
     hasShadow: true,
     backgroundColor: '#00000000',
     title: 'VocFlow 启动中',
+    icon: windowIcon,
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -221,7 +223,7 @@ function createWindow(): BrowserWindow {
     show: false,
     title: 'VocFlow',
     backgroundColor: '#faf8f5',
-    icon: join(__dirname, '../resources/icon.png'),
+    icon: windowIcon,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: {

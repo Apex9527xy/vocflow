@@ -32,6 +32,10 @@ function writeFixture(overrides = {}) {
   fs.rmSync(tempRoot, { recursive: true, force: true })
   fs.mkdirSync(path.join(appRoot, 'dist-electron'), { recursive: true })
   fs.mkdirSync(path.join(appRoot, 'dist', 'assets'), { recursive: true })
+  fs.mkdirSync(path.join(appRoot, 'resources'), { recursive: true })
+  for (const target of ['dist', 'resources']) {
+    fs.copyFileSync(path.join(root, 'resources', 'icon.png'), path.join(appRoot, target, 'icon.png'))
+  }
   const packageJson = {
     name: 'vocflow',
     version: pkg.version,
@@ -65,6 +69,9 @@ try {
   writeFixture()
   const result = verifyPackagedUserBuild(appRoot, { expectedVersion: pkg.version, expectedEndpoint: endpoint })
   assert.equal(result.endpoint, endpoint)
+
+  fs.rmSync(path.join(appRoot, 'dist', 'icon.png'))
+  assert.throws(() => verifyPackagedUserBuild(appRoot), /icon\.png/)
 
   writeFixture({ packageJson: { version: '2.9.9' } })
   assert.throws(
@@ -115,7 +122,7 @@ try {
     'A build without provenance metadata must be rejected'
   )
 
-  console.log('Release guard tests passed: 9 checks')
+  console.log('Release guard tests passed: 10 checks')
 } finally {
   if (fs.existsSync(tempRoot)) {
     ensureSafeTempRoot()

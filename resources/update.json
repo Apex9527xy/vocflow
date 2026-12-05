@@ -1,10 +1,19 @@
 {
-  "version": "2.9.18",
-  "publishedAt": "2026-12-02",
-  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.18/VocFlow-2.9.18-update.zip",
+  "version": "2.9.19",
+  "publishedAt": "2026-12-05",
+  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.19/VocFlow-2.9.19-update.zip",
   "sha256": "",
   "payloadDir": "payload",
   "releaseNotes": [
+    {
+      "version": "2.9.19",
+      "date": "2026-12-05",
+      "title": "VocFlow 2.9.19",
+      "items": [
+        "恢复划选句子的中文释义，增加备用翻译来源与重试操作。",
+        "修复 Windows 正式版的应用图标显示，统一窗口、快捷方式及阅读器图标。"
+      ]
+    },
     {
       "version": "2.9.18",
       "date": "2026-12-02",
