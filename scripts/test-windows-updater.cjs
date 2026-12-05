@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process')
 const { randomUUID } = require('node:crypto')
 const { once } = require('node:events')
 const fs = require('node:fs')
+const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 
@@ -28,7 +29,7 @@ function hasExited(pid) {
 async function launchAndExit([workspace, payload, appRoot, executable, attempt]) {
   const script = path.join(workspace, 'apply-update.cjs')
   const helper = spawn(path.join(appRoot, executable), [
-    script, String(process.pid), payload, appRoot, executable, '2.0.0', attempt
+    '--preserve-symlinks-main', script, String(process.pid), payload, appRoot, executable, '2.0.0', attempt
   ], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     detached: true,
@@ -59,11 +60,11 @@ async function test() {
   const temp = fs.mkdtempSync(path.join(path.resolve('.'), '.tmp-win-updater-test-'))
   const appRoot = path.join(temp, 'install with spaces')
   const started = path.join(temp, 'app-started')
+  const workspace = fs.mkdtempSync(path.join(tmpdir(), 'vocflow-download-'))
   try {
     const bundledApp = path.join(runtimeRoot, 'resources', 'app')
     fs.cpSync(runtimeRoot, appRoot, { recursive: true, filter: file => file !== bundledApp })
     const installed = path.join(appRoot, 'resources', 'app')
-    const workspace = fs.mkdtempSync(path.join(temp, 'vocflow-download-'))
     const payload = path.join(workspace, 'extracted', 'payload')
     createApp(installed, '1.0.0', 'require("electron").app.quit()')
     const userData = path.join(temp, 'user-data')
@@ -96,7 +97,9 @@ async function test() {
     await waitFor(() => !fs.existsSync(workspace), 'the updater to finish cleanup')
     console.log('Windows update replaced the original app directory and restarted the executable at version 2.0.0.')
   } finally {
-    await fs.promises.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+    for (const directory of [workspace, temp]) {
+      await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 250 })
+    }
   }
 }
 

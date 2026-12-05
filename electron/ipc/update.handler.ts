@@ -445,7 +445,9 @@ async function launchUpdater(update: PreparedUpdate): Promise<void> {
   await copyFile(join(app.getAppPath(), 'resources', 'apply-update.cjs'), scriptPath)
 
   await new Promise<void>((resolveLaunch, rejectLaunch) => {
-    const child = spawn(process.execPath, [scriptPath, String(process.pid), payload, appRoot, basename(process.execPath), version, attempt], {
+    const child = spawn(process.execPath, [
+      '--preserve-symlinks-main', scriptPath, String(process.pid), payload, appRoot, basename(process.execPath), version, attempt
+    ], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       detached: true,
       stdio: 'ignore',
