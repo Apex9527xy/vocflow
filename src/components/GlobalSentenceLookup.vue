@@ -12,7 +12,14 @@ import { useLookupViewport } from '../composables/useLookupViewport'
 import { cleanPdfEnglishText } from '../lib/pdfTextClean'
 import SentenceTreeBranch from './SentenceTreeBranch.vue'
 import { playPronunciationSequence, stopWordPronunciation, type PronunciationAccent } from '../composables/useWordPronunciation'
-import { LOCAL_SENTENCE_AI_MODELS, PAID_SENTENCE_AI_MODELS, SENTENCE_AI_MODELS, SentenceAiError, cacheSentenceAiTree, getCachedSentenceAiTree, getSentenceAiModelConfig, isLocalSentenceAiProvider, readOllamaInstallPath, readOllamaModelPath, readSentenceAiApiKey, readSentenceAiProvider, requestSentenceTreeWithAi, saveOllamaInstallPath, saveOllamaModelPath, saveSentenceAiApiKey, saveSentenceAiProvider, type SentenceAiProvider } from '../lib/sentenceAi'
+import {
+  LOCAL_SENTENCE_AI_MODELS, PAID_SENTENCE_AI_MODELS, SentenceAiError, cacheSentenceAiAnalysis,
+  componentTranslationKey, getCachedSentenceAiAnalysis, getSentenceAiModelConfig, isLocalSentenceAiProvider,
+  readOllamaInstallPath, readOllamaModelPath, readSentenceAiApiKey, readSentenceAiProvider,
+  requestSentenceAnalysisWithAi, saveOllamaInstallPath, saveOllamaModelPath, saveSentenceAiApiKey,
+  saveSentenceAiProvider, type SentenceAiAnalysis, type SentenceAiProvider
+} from '../lib/sentenceAi'
+
 import type { SentenceTreeAnalysis } from '../data/sentenceTree'
 
 const route = useRoute()
@@ -23,13 +30,15 @@ const loading = ref(false)
 const analyses = ref<SentenceAnalysis[]>([])
 const grammarViewMode = ref<'flat' | 'tree'>('tree')
 const analysisCache = new Map<string, SentenceAnalysis>()
-const aiProvider = ref<SentenceAiProvider>(readSentenceAiProvider())
+const mobile = __VOCFLOW_MOBILE__
+const savedProvider = readSentenceAiProvider()
+const onlineProvider = PAID_SENTENCE_AI_MODELS.find(model => readSentenceAiApiKey(model.id))?.id || 'qwen'
+const aiProvider = ref<SentenceAiProvider>(mobile && isLocalSentenceAiProvider(savedProvider) ? onlineProvider : savedProvider)
 const aiApiKey = ref(readSentenceAiApiKey(aiProvider.value))
 const aiKeyVisible = ref(false)
 const aiLoading = ref(false)
 const aiMessage = ref('')
 const aiMessageType = ref<'info' | 'success' | 'error'>('info')
-const aiLastError = ref('')
 const aiModelConfig = computed(() => getSentenceAiModelConfig(aiProvider.value))
 const aiIsLocal = computed(() => isLocalSentenceAiProvider(aiProvider.value))
 const installedLocalModels = ref<string[]>([])
@@ -41,9 +50,9 @@ const ollamaInstallPath = ref(readOllamaInstallPath())
 const ollamaModelPath = ref(readOllamaModelPath())
 let removeOllamaProgressListener: (() => void) | null = null
 const selectedLocalInstalled = computed(() => !aiIsLocal.value || installedLocalModels.value.includes(aiProvider.value))
-const translations = ref<string[]>([])
-const fullTranslation = ref('')
-const translationLoading = ref(false)
+const aiResults = ref<Array<SentenceAiAnalysis | undefined>>([])
+const fullTranslation = computed(() => aiResults.value.map(result => result?.translation).filter(Boolean).join('\n'))
+const emptyComponentTranslations: Record<string, string> = {}
 const position = ref({ left: 0, top: 0 })
 const anchor = ref({ left: 0, right: 0, top: 0, bottom: 0 })
 const playing = ref(false)
@@ -87,6 +96,7 @@ const {
   handlePanEnd
 } = useLookupViewport(card, canvas)
 let requestId = 0
+let aiRequestId = 0
 let selectionTimer: number | null = null
 interface PdfCaretPoint {
   node: Text
@@ -251,68 +261,71 @@ function applyAiTree(index: number, tree: SentenceTreeAnalysis): void {
   }
 }
 
-async function runAiAnalyses(sentences: string[], requestToken: number): Promise<void> {
+function applyAiAnalysis(index: number, result: SentenceAiAnalysis): void {
+  aiResults.value[index] = result
+  if (result.tree.tree.length) applyAiTree(index, result.tree)
+}
+
+function componentTranslations(index: number): Record<string, string> {
+  return aiResults.value[index]?.componentTranslations || emptyComponentTranslations
+}
+
+function translatedComponent(index: number, text: string, label: string): string {
+  return componentTranslations(index)[componentTranslationKey(text, label)] || ''
+}
+
+async function runAiAnalyses(reset = false): Promise<void> {
+  if (!analyses.value.length) return
+  const requestToken = ++aiRequestId
   const provider = aiProvider.value
+  const label = aiModelConfig.value.label
   const apiKey = aiApiKey.value.trim()
   const local = isLocalSentenceAiProvider(provider)
-  if (!sentences.length) return
-  if (local) {
-    await refreshLocalModels()
-    if (!selectedLocalInstalled.value) {
-      aiMessageType.value = 'error'
-      aiMessage.value = `${provider} 尚未部署，请点击底部下载按钮完成本地部署。`
-      return
-    }
-  } else if (!apiKey) {
-    aiMessageType.value = 'error'
-    aiMessage.value = 'API密钥未填写；已显示本地句法分析。'
+  const modelPath = local ? ollamaModelPath.value : ''
+  const source = analyses.value.map(item => analysisCache.get(item.text) || item)
+  if (reset) {
+    analyses.value = source
+    aiResults.value = []
+  }
+  aiLoading.value = false
+  if (!local && !apiKey) {
+    aiMessageType.value = 'info'
+    aiMessage.value = '填写所选模型的 API Key 后即可翻译。'
     return
   }
+
   aiLoading.value = true
-  aiLastError.value = ''
   aiMessageType.value = 'info'
-  aiMessage.value = `正在调用 ${aiModelConfig.value.label} 优化句法树…`
-  let successCount = 0
-  let failedCount = 0
+  aiMessage.value = '正在使用 ' + label + ' 翻译整句和成分…'
+  let lastError = ''
   try {
-    for (let index = 0; index < sentences.length; index += 1) {
-      if (requestToken !== requestId) return
-      const sentence = sentences[index]
-      const cached = getCachedSentenceAiTree(provider, sentence)
+    for (const [index, item] of source.entries()) {
+      if (requestToken !== aiRequestId) return
+      const cached = getCachedSentenceAiAnalysis(provider, modelPath, item.text)
       if (cached) {
-        applyAiTree(index, cached)
-        successCount += 1
+        applyAiAnalysis(index, cached)
         continue
       }
       try {
-        const tree = await requestSentenceTreeWithAi(sentence, provider, apiKey, local ? ollamaModelPath.value : '')
-        if (requestToken !== requestId) return
-        applyAiTree(index, tree)
-        cacheSentenceAiTree(provider, sentence, tree)
-        successCount += 1
+        const result = await requestSentenceAnalysisWithAi(item, provider, apiKey, modelPath)
+        if (requestToken !== aiRequestId) return
+        applyAiAnalysis(index, result)
+        cacheSentenceAiAnalysis(provider, modelPath, item.text, result)
       } catch (error) {
-        failedCount += 1
-        aiLastError.value = error instanceof Error ? error.message : '接口请求失败'
-        if (error instanceof SentenceAiError && error.code === 'missing_key') {
-          aiMessageType.value = 'error'
-          aiMessage.value = 'API密钥未填写；已显示本地句法分析。'
-          return
-        }
+        if (requestToken !== aiRequestId) return
+        lastError = error instanceof Error ? error.message : '模型请求失败'
+        if (error instanceof SentenceAiError && error.code === 'request_failed') break
       }
     }
-    if (successCount) {
-      aiMessageType.value = failedCount ? 'info' : 'success'
-      aiMessage.value = failedCount
-        ? `部分句子接口请求失败；已保留其余本地解析和 ${successCount} 个模型解析结果。`
-        : `已使用 ${aiModelConfig.value.label} 更新句法树。`
-    } else {
-      aiMessageType.value = 'error'
-      aiMessage.value = local
-        ? `本地模型请求失败${aiLastError.value ? `：${aiLastError.value}` : ''}；已保留本地句法分析。`
-        : '接口请求失败；已保留本地句法分析。'
-    }
+    const complete = source.every((_, index) => aiResults.value[index]?.complete)
+    aiMessageType.value = complete ? 'success' : fullTranslation.value ? 'info' : 'error'
+    aiMessage.value = complete ? '' : lastError || '模型只返回了部分译文，可重试翻译。'
   } finally {
-    if (requestToken === requestId) aiLoading.value = false
+    if (requestToken === aiRequestId) {
+      aiLoading.value = false
+      await nextTick()
+      positionCard()
+    }
   }
 }
 
@@ -352,6 +365,7 @@ watch(aiProvider, provider => {
   aiMessageType.value = 'info'
   localModelNotice.value = ''
   if (isLocalSentenceAiProvider(provider)) void refreshLocalModels()
+  if (visible.value && !loading.value) void runAiAnalyses(true)
 })
 
 watch(aiApiKey, key => {
@@ -390,37 +404,17 @@ function close(): void {
   visible.value = false
   loading.value = false
   analyses.value = []
-  translations.value = []
-  fullTranslation.value = ''
-  translationLoading.value = false
+  aiResults.value = []
+  aiRequestId += 1
   playing.value = false
   copied.value = false
   aiLoading.value = false
   aiMessage.value = ''
-  aiLastError.value = ''
   requestId += 1
   stopSpeaking()
 }
 
-async function loadTranslation(id = requestId): Promise<void> {
-  const sentences = analyses.value.map(item => item.text)
-  if (!sentences.length) return
-  translationLoading.value = true
-  try {
-    const translation = await window.cet4Api.translateSelection(sentences)
-    if (id !== requestId || !translation) return
-    translations.value = sentences.map((_, index) => translation.translations[index] || translations.value[index] || '')
-    fullTranslation.value = translations.value.filter(Boolean).join('\n')
-  } catch {
-    // Keep any existing translations visible when a retry is unavailable.
-  } finally {
-    if (id === requestId) {
-      translationLoading.value = false
-      await nextTick()
-      positionCard()
-    }
-  }
-}
+
 
 async function openSelection(text: string, rect: DOMRect): Promise<void> {
   stopSpeaking()
@@ -429,9 +423,10 @@ async function openSelection(text: string, rect: DOMRect): Promise<void> {
   const id = ++requestId
   anchor.value = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
   analyses.value = []
-  translations.value = []
-  fullTranslation.value = ''
-  translationLoading.value = false
+  aiResults.value = []
+  aiRequestId += 1
+  aiLoading.value = false
+  aiMessage.value = ''
   loading.value = true
   visible.value = true
   copied.value = false
@@ -460,11 +455,10 @@ async function openSelection(text: string, rect: DOMRect): Promise<void> {
     analyses.value = sentences.map(sentence => analyzeCached(sentence, dictionary))
   } finally {
     if (id === requestId) {
-      if (analyses.value.length) void loadTranslation(id)
       loading.value = false
       await nextTick()
       positionCard()
-      if (analyses.value.length) void runAiAnalyses(analyses.value.map(item => item.text), id)
+      if (id === requestId && analyses.value.length) void runAiAnalyses()
       if (visible.value && sourceText.value && autoPronounceAccent.value) {
         void speakSentence(autoPronounceAccent.value)
       }
@@ -788,7 +782,7 @@ async function speakSentence(accent: PronunciationAccent): Promise<void> {
 }
 
 async function copyTranslation(): Promise<void> {
-  const text = fullTranslation.value || translations.value.join('\n')
+  const text = fullTranslation.value
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -810,7 +804,7 @@ onMounted(() => {
     ollamaInstallProgress.value = progress.percent
     localModelNotice.value = progress.message
   })
-  void refreshLocalModels()
+  if (aiIsLocal.value) void refreshLocalModels()
   document.addEventListener('mouseup', handleMouseUp, true)
   window.addEventListener('vocflow:analyze-selection', handleExternalSentence as EventListener)
   document.addEventListener('pointerdown', handlePointerDown, true)
@@ -867,7 +861,7 @@ onUnmounted(() => {
             <div v-if="sentenceCount" class="sentence-count">共 {{ sentenceCount }} 个句子</div>
           </div>
           <div class="sentence-actions">
-            <span class="sentence-source">有道翻译</span>
+            <span class="sentence-source">{{ aiModelConfig.label }}</span>
             <div class="sentence-audio-group" :class="{ 'auto-enabled': autoPronounceAccent === 'us' }">
               <button class="sentence-action-btn" type="button" :disabled="loading || !sourceText" :class="{ active: playingAccent === 'us', loading: loadingAccent === 'us' }" @click="speakSentence('us')">🔊 美式</button>
               <button class="sentence-auto-switch" type="button" role="switch" :aria-checked="autoPronounceAccent === 'us'" :title="autoPronounceAccent === 'us' ? '关闭美式自动发音' : '弹窗打开时自动播放美式发音'" @click="toggleAutoPronunciation('us')">
@@ -905,12 +899,12 @@ onUnmounted(() => {
 
         <template v-else>
           <section class="sentence-section translation-panel">
-            <div class="sentence-section-title">中文释义</div>
+            <div class="sentence-section-title">整句译文</div>
             <div v-if="fullTranslation" class="translation-text">{{ fullTranslation }}</div>
-            <div v-if="translationLoading" class="translation-unavailable" role="status">正在获取中文释义…</div>
-            <div v-else-if="!fullTranslation || translations.some(text => !text)" class="translation-unavailable" role="status">
-              {{ fullTranslation ? '部分句子暂未取得释义。' : '暂未取得中文释义。' }}
-              <button type="button" @click="loadTranslation()">重试翻译</button>
+            <div v-if="aiMessage" class="sentence-ai-status" :class="aiMessageType" role="status">
+              <span v-if="aiLoading" class="sentence-ai-mini-spinner"></span>
+              {{ aiMessage }}
+              <button v-if="!aiLoading && (aiIsLocal || aiApiKey.trim())" type="button" class="sentence-action-btn" @click="runAiAnalyses()">重试翻译</button>
             </div>
           </section>
 
@@ -930,11 +924,6 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div v-if="aiMessage" class="sentence-ai-status" :class="aiMessageType">
-              <span v-if="aiLoading" class="sentence-ai-mini-spinner"></span>
-              {{ aiMessage }}
-            </div>
-
             <details
               v-for="(item, index) in analyses"
               :key="`${item.text}-${index}`"
@@ -947,8 +936,8 @@ onUnmounted(() => {
               </summary>
 
               <div class="sentence-body">
-                <div v-if="translations[index]" class="sentence-translation">
-                  {{ translations[index] }}
+                <div v-if="sentenceCount > 1 && aiResults[index]?.translation" class="sentence-translation">
+                  {{ aiResults[index]?.translation }}
                 </div>
 
                 <div class="sentence-meta">
@@ -969,6 +958,9 @@ onUnmounted(() => {
                   >
                     <span class="phrase-label">{{ chunk.label }}</span>
                     <span class="phrase-text">{{ chunk.text }}</span>
+                    <span v-if="translatedComponent(index, chunk.text, chunk.label)" class="component-translation" lang="zh-CN">
+                      {{ translatedComponent(index, chunk.text, chunk.label) }}
+                    </span>
                   </div>
                 </div>
 
@@ -1005,6 +997,9 @@ onUnmounted(() => {
                     <div class="clause-path">{{ clause.path }}</div>
                     <div class="clause-relation">{{ clause.relation }}</div>
                     <div class="clause-text">{{ clause.text }}</div>
+                    <div v-if="translatedComponent(index, clause.text, clause.clauseType)" class="component-translation" lang="zh-CN">
+                      {{ translatedComponent(index, clause.text, clause.clauseType) }}
+                    </div>
                     <div v-if="clause.components.length" class="clause-components">
                       <span
                         v-for="(component, componentIndex) in clause.components"
@@ -1012,7 +1007,10 @@ onUnmounted(() => {
                         class="clause-component"
                         :class="component.role"
                       >
-                        <b>{{ component.label }}</b>{{ component.text }}
+                        <span><b>{{ component.label }}</b> {{ component.text }}</span>
+                        <span v-if="translatedComponent(index, component.text, component.label)" class="component-translation" lang="zh-CN">
+                          {{ translatedComponent(index, component.text, component.label) }}
+                        </span>
                       </span>
                     </div>
                     <div v-if="clause.dependencies.length" class="clause-dependencies">
@@ -1037,12 +1035,22 @@ onUnmounted(() => {
                 <div v-else class="sentence-tree-view">
                   <div v-if="treeRoot(item)" class="tree-main-stem">
                     <span>主句主干</span>
-                    <strong>{{ treeRoot(item)!.subject.text }}</strong>
+                    <div>
+                      <strong>{{ treeRoot(item)!.subject.text }}</strong>
+                      <div v-if="treeRoot(item)!.subject.translation || translatedComponent(index, treeRoot(item)!.subject.text, treeRoot(item)!.subject.label)" class="component-translation" lang="zh-CN">
+                        {{ treeRoot(item)!.subject.translation || translatedComponent(index, treeRoot(item)!.subject.text, treeRoot(item)!.subject.label) }}
+                      </div>
+                    </div>
                     <b>+</b>
-                    <strong>{{ treeRoot(item)!.predicate.text }}</strong>
+                    <div>
+                      <strong>{{ treeRoot(item)!.predicate.text }}</strong>
+                      <div v-if="treeRoot(item)!.predicate.translation || translatedComponent(index, treeRoot(item)!.predicate.text, treeRoot(item)!.predicate.label)" class="component-translation" lang="zh-CN">
+                        {{ treeRoot(item)!.predicate.translation || translatedComponent(index, treeRoot(item)!.predicate.text, treeRoot(item)!.predicate.label) }}
+                      </div>
+                    </div>
                     <em>{{ treeRoot(item)!.pattern }}</em>
                   </div>
-                  <SentenceTreeBranch v-for="node in item.tree.tree" :key="node.id" :node="node" :depth="0" />
+                  <SentenceTreeBranch v-for="node in item.tree.tree" :key="node.id" :node="node" :component-translations="componentTranslations(index)" />
                   <div v-if="!item.tree.valid" class="tree-validation-summary">
                     <strong>句式校验提示</strong>
                     <span v-for="error in item.tree.validationErrors" :key="error">{{ error }}</span>
@@ -1066,8 +1074,8 @@ onUnmounted(() => {
         <div class="sentence-ai-settings" @wheel.stop>
           <label class="ai-model-field">
             <span>模型</span>
-            <select v-model="aiProvider" aria-label="选择句法分析模型">
-              <optgroup label="免费（本地 Ollama）">
+            <select v-model="aiProvider" aria-label="选择翻译与句法分析模型">
+              <optgroup v-if="!mobile" label="免费（本地 Ollama）">
                 <option v-for="model in LOCAL_SENTENCE_AI_MODELS" :key="model.id" :value="model.id">{{ model.label }}</option>
               </optgroup>
               <optgroup label="付费（在线 API）">
@@ -1087,7 +1095,7 @@ onUnmounted(() => {
           <label v-else class="ai-key-field">
             <span>API Key</span>
             <div class="ai-key-input-wrap">
-              <input v-model="aiApiKey" :type="aiKeyVisible ? 'text' : 'password'" autocomplete="off" placeholder="填写 API Key 后自动同步解析" />
+              <input v-model="aiApiKey" :type="aiKeyVisible ? 'text' : 'password'" autocomplete="off" placeholder="填写 API Key 后翻译" @change="runAiAnalyses(true)" />
               <button type="button" class="ai-eye-button" :title="aiKeyVisible ? '隐藏 API Key' : '显示 API Key'" @click="toggleAiKeyVisibility">{{ aiKeyVisible ? '🙈' : '👁' }}</button>
             </div>
           </label>
@@ -1253,19 +1261,7 @@ onUnmounted(() => {
   line-height: 1.65;
   white-space: pre-line;
 }
-.translation-unavailable {
-  margin-top: 8px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  color: var(--text-secondary);
-  background: var(--bg-secondary);
-  font-size: 12px;
-}
-.translation-unavailable button {
-  margin-left: 8px;
-  color: var(--accent);
-  text-decoration: underline;
-}
+.component-translation { display:block; color:var(--text-primary); font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
 
 .grammar-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
 .role-legend { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -1522,7 +1518,7 @@ onUnmounted(() => {
 .clause-relation { margin-top:4px; color:#6d28d9; font-size:9px; font-weight:600; }
 .clause-text { margin-top:5px; padding:6px 8px; border-radius:7px; color:var(--text-secondary); background:rgba(61,51,45,.035); font-family:var(--font-mono); font-size:10px; line-height:1.55; }
 .clause-components { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
-.clause-component { display:inline-flex; align-items:center; gap:4px; padding:4px 6px; border-radius:6px; color:var(--text-secondary); background:var(--bg-secondary); font-size:9px; line-height:1.35; }
+.clause-component { display:inline-flex; flex-direction:column; align-items:flex-start; gap:3px; padding:4px 6px; border-radius:6px; color:var(--text-secondary); background:var(--bg-secondary); font-size:9px; line-height:1.35; }
 .clause-component b { color:var(--text-muted); font-size:7px; letter-spacing:.3px; }
 .clause-component.subject { color:#1d4ed8; background:rgba(96,165,250,.13); }
 .clause-component.predicate { color:#a34f06; background:rgba(251,191,36,.16); }

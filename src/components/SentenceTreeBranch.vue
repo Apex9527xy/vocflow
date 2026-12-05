@@ -1,22 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { SentenceTreeClauseNode } from '../data/sentenceTree'
+import { SENTENCE_TREE_PHRASE_FIELDS, type SentenceTreeClauseNode } from '../data/sentenceTree'
+import { componentTranslationKey } from '../lib/sentenceAi'
 
-const props = withDefaults(defineProps<{ node: SentenceTreeClauseNode; depth?: number }>(), { depth: 0 })
+const props = withDefaults(defineProps<{
+  node: SentenceTreeClauseNode
+  componentTranslations: Record<string, string>
+  depth?: number
+}>(), { depth: 0 })
+const phraseClasses = {
+  subject: 'subject', predicate: 'predicate', object: 'object', indirectObject: 'object',
+  directObject: 'object', predicative: 'predicative', objectComplement: 'complement', adverbial: 'adverbial'
+}
 
-const phrases = computed(() => {
-  const result: Array<{ label: string; text: string; cls: string }> = [
-    { label: props.node.subject.label, text: props.node.subject.text, cls: 'subject' },
-    { label: props.node.predicate.label, text: props.node.predicate.text, cls: 'predicate' }
-  ]
-  if (props.node.object) result.push({ label: props.node.object.label, text: props.node.object.text, cls: 'object' })
-  if (props.node.indirectObject) result.push({ label: props.node.indirectObject.label, text: props.node.indirectObject.text, cls: 'object' })
-  if (props.node.directObject) result.push({ label: props.node.directObject.label, text: props.node.directObject.text, cls: 'object' })
-  if (props.node.predicative) result.push({ label: props.node.predicative.label, text: props.node.predicative.text, cls: 'predicative' })
-  if (props.node.objectComplement) result.push({ label: props.node.objectComplement.label, text: props.node.objectComplement.text, cls: 'complement' })
-  if (props.node.adverbial) result.push({ label: props.node.adverbial.label, text: props.node.adverbial.text, cls: 'adverbial' })
-  return result.filter(item => item.text)
-})
+function translationFor(text: string, label: string, modelTranslation?: string): string {
+  return modelTranslation || props.componentTranslations[componentTranslationKey(text, label)] || ''
+}
+
+const phrases = computed(() => SENTENCE_TREE_PHRASE_FIELDS.flatMap(field => {
+  const phrase = props.node[field]
+  return phrase?.text ? [{
+    field, text: phrase.text, label: phrase.label, cls: phraseClasses[field],
+    translation: translationFor(phrase.text, phrase.label, phrase.translation)
+  }] : []
+}))
 </script>
 
 <template>
@@ -30,14 +37,19 @@ const phrases = computed(() => {
       <span class="tree-toggle-hint">点击折叠 / 展开</span>
     </summary>
     <div class="tree-branch-body">
+      <div v-if="props.depth > 0 && props.node.translation" class="tree-clause-translation" lang="zh-CN">{{ props.node.translation }}</div>
       <div class="tree-components">
-        <span v-for="item in phrases" :key="`${item.cls}-${item.label}-${item.text}`" class="tree-component" :class="item.cls">
-          <b>{{ item.label }}</b>{{ item.text }}
+        <span v-for="item in phrases" :key="item.field" class="tree-component" :class="item.cls">
+          <span><b>{{ item.label }}</b> {{ item.text }}</span>
+          <span v-if="item.translation" class="tree-component-translation" lang="zh-CN">{{ item.translation }}</span>
         </span>
       </div>
       <div v-if="props.node.modifiers?.length" class="tree-modifiers">
         <span v-for="(modifier, index) in props.node.modifiers" :key="`${modifier.text}-${index}`">
           <b>{{ modifier.text }}</b> → {{ modifier.target }}：{{ modifier.relation }}
+          <small v-if="translationFor(modifier.text, '修饰语', modifier.translation)" class="tree-component-translation" lang="zh-CN">
+            {{ translationFor(modifier.text, '修饰语', modifier.translation) }}
+          </small>
         </span>
       </div>
       <div v-if="props.node.validationErrors.length" class="tree-errors">
@@ -45,7 +57,7 @@ const phrases = computed(() => {
       </div>
     </div>
     <div v-if="props.node.children.length" class="tree-children">
-      <SentenceTreeBranch v-for="child in props.node.children" :key="child.id" :node="child" :depth="props.depth + 1" />
+      <SentenceTreeBranch v-for="child in props.node.children" :key="child.id" :node="child" :depth="props.depth + 1" :component-translations="props.componentTranslations" />
     </div>
   </details>
 </template>
@@ -66,7 +78,9 @@ const phrases = computed(() => {
 .tree-toggle-hint { margin-left:auto; color:#a89a8e; font-size:7px; }
 .tree-branch-body { padding:0 10px 9px 22px; }
 .tree-components { display:flex; flex-wrap:wrap; gap:5px; }
-.tree-component { display:inline-flex; align-items:center; gap:4px; padding:5px 7px; border-radius:6px; color:var(--text-secondary); background:rgba(61,51,45,.04); font-size:9px; line-height:1.4; }
+.tree-component { display:inline-flex; flex-direction:column; align-items:flex-start; gap:3px; padding:5px 7px; border-radius:6px; color:var(--text-secondary); background:rgba(61,51,45,.04); font-size:9px; line-height:1.4; }
+.tree-component-translation { display:block; color:var(--text-primary); font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
+.tree-clause-translation { margin-bottom:6px; color:var(--text-primary); font-size:11px; }
 .tree-component b { color:var(--text-muted); font-size:7px; letter-spacing:.2px; }
 .tree-component.subject { color:#1d4ed8; background:rgba(96,165,250,.13); }
 .tree-component.predicate { color:#a34f06; background:rgba(251,191,36,.17); }

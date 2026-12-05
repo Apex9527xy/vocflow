@@ -31,7 +31,6 @@ const api = {
   getNewWords: function(limit) { return invokeIpc("words:getNew", limit); },
   searchWords: function(query) { return invokeIpc("words:search", query); },
   lookupWordOnline: function(query) { return invokeIpc("dictionary:lookup", query); },
-  translateSelection: function(sentences) { return invokeIpc("sentence:translate", sentences); },
   requestSentenceAi: function(payload) { return invokeIpc("sentence-ai:request", payload); },
   listSentenceLocalModels: function(payload) { return invokeIpc("sentence-ai:local-models", payload || {}); },
   downloadSentenceLocalModel: function(payload) { return invokeIpc("sentence-ai:download-local-model", payload); },

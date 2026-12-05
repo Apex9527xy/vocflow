@@ -48,7 +48,6 @@ import { registerContentHandlers } from './ipc/content.handler'
 import { registerWritingHandlers } from './ipc/writing.handler'
 import { registerReminderHandlers } from './ipc/reminder.handler'
 import { registerDictionaryHandlers } from './ipc/dictionary.handler'
-import { registerTranslationHandlers } from './ipc/translation.handler'
 import { registerSentenceAiHandlers } from './ipc/sentence-ai.handler'
 import { registerTtsHandlers } from './ipc/tts.handler'
 import { registerUpdateHandlers } from './ipc/update.handler'
@@ -341,7 +340,6 @@ if (hasSingleInstanceLock) {
   registerWritingHandlers(ipcMain, db)
   registerReminderHandlers(ipcMain, db)
   registerDictionaryHandlers(ipcMain)
-  registerTranslationHandlers(ipcMain)
   registerSentenceAiHandlers(ipcMain)
   registerTtsHandlers(ipcMain)
   registerUpdateHandlers(ipcMain)

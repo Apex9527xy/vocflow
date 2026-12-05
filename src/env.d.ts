@@ -297,7 +297,6 @@ interface Cet4Api {
   getNewWords: (limit: number) => Promise<any[]>
   searchWords: (query: string) => Promise<any[]>
   lookupWordOnline: (query: string) => Promise<any | null>
-  translateSelection: (sentences: string[]) => Promise<import('./lib/sentenceTranslation').SentenceTranslation | null>
 
   requestSentenceAi: (payload: { provider: 'qwen' | 'deepseek' | 'glm' | 'deepseek-r1:8b' | 'qwen2.5:7b' | 'qwen2.5:14b'; apiKey: string; sentence: string; systemPrompt: string; schema: any; modelPath?: string }) => Promise<{ success: boolean; content?: string; message?: string }>
   listSentenceLocalModels: (payload?: { modelPath?: string }) => Promise<{ success: boolean; ollamaAvailable: boolean; installed: string[]; message?: string }>

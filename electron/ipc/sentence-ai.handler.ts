@@ -35,7 +35,7 @@ const PROVIDERS: Record<SentenceAiProvider, ProviderConfig> = {
 const LOCAL_MODEL_NAMES = new Set(['deepseek-r1:8b', 'qwen2.5:7b', 'qwen2.5:14b'])
 const OLLAMA_INSTALLER_URL = 'https://ollama.com/download/OllamaSetup.exe'
 const CUSTOM_OLLAMA_PORT = 11435
-const customServers = new Map<string, ReturnType<typeof spawn>>()
+const startedServers = new Map<string, ReturnType<typeof spawn>>()
 
 type InstallProgress = { phase: 'download' | 'verify' | 'install' | 'complete' | 'error'; percent: number; message: string }
 
@@ -144,26 +144,30 @@ async function ollamaApiReady(modelPath?: string): Promise<boolean> {
 }
 
 async function ensureOllamaServer(modelPath?: string): Promise<boolean> {
-  if (!modelPath) return ollamaApiReady()
   if (await ollamaApiReady(modelPath)) return true
-  const normalized = path.resolve(modelPath)
-  if (!customServers.has(normalized)) {
+  const normalized = modelPath ? path.resolve(modelPath) : ''
+  let child = startedServers.get(normalized)
+  if (!child) {
     try {
-      const child = spawn(resolveOllamaExecutable(), ['serve'], {
+      child = spawn(resolveOllamaExecutable(), ['serve'], {
         env: ollamaEnv(normalized),
         detached: true,
         stdio: 'ignore',
         windowsHide: true
       })
-      child.on('error', () => {})
+      startedServers.set(normalized, child)
+      const clearServer = () => {
+        if (startedServers.get(normalized) === child) startedServers.delete(normalized)
+      }
+      child.once('error', clearServer)
+      child.once('exit', clearServer)
       child.unref()
-      customServers.set(normalized, child)
     } catch {
       return false
     }
   }
   const started = Date.now()
-  while (Date.now() - started < 10_000) {
+  while (startedServers.get(normalized) === child && Date.now() - started < 10_000) {
     if (await ollamaApiReady(normalized)) return true
     await new Promise(resolve => setTimeout(resolve, 700))
   }
@@ -267,8 +271,8 @@ export function registerSentenceAiHandlers(ipcMain: IpcMain): void {
     if (!config.local && !apiKey) return { success: false, message: 'API密钥未填写' }
     if (!sentence) return { success: false, message: '句子内容为空' }
     const modelPath = String(request?.modelPath || '').trim() || undefined
-    if (config.local && modelPath && !(await ensureOllamaServer(modelPath))) {
-      return { success: false, message: '自定义模型目录的 Ollama 服务启动失败' }
+    if (config.local && !(await ensureOllamaServer(modelPath))) {
+      return { success: false, message: '无法连接 Ollama。请启动 Ollama 并确认已导入所选模型，或切换到已配置的在线模型。' }
     }
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), config.local ? 180_000 : 45_000)

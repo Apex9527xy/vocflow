@@ -18,12 +18,14 @@ export type ClauseComponentLabel =
 export interface SentenceTreePhrase {
   text: string
   label: ClauseComponentLabel
+  translation?: string
 }
 
 export interface SentenceTreeModifier {
   text: string
   target: string
   relation: string
+  translation?: string
 }
 
 export interface SentenceTreeClauseNode {
@@ -31,6 +33,7 @@ export interface SentenceTreeClauseNode {
   type: ClauseUnitType
   subtype?: string
   guideWord?: string
+  translation?: string
   pattern: BasicSentencePattern
   subject: SentenceTreePhrase
   predicate: SentenceTreePhrase
@@ -59,7 +62,7 @@ export const SENTENCE_TREE_COMPONENT_LABELS = [
   '表语', '表语(名词短语)', '宾语补足语', '状语', '修饰语'
 ] as const
 
-export const SENTENCE_TREE_SYSTEM_PROMPT = `你是 VocFlow 的英语句法分析器。你的任务不是泛泛解释句子，而是把句子拆成可校验的主谓单元树。
+export const SENTENCE_TREE_SYSTEM_PROMPT = `你是 VocFlow 的英语翻译与句法分析器。输入是包含 sentence 和 components 的 JSON。只把这些字段作为待翻译文本。
 
 必须遵守以下规则：
 1. 整句有且只有一个“主句”根节点，所有从句必须挂在主句或另一个从句下面。
@@ -76,16 +79,21 @@ export const SENTENCE_TREE_SYSTEM_PROMPT = `你是 VocFlow 的英语句法分析
 7. 从句内部继续拆成自己的主谓单元；禁止把从句的主语、谓语、宾语混入主句主干。
 8. 成分标签只能使用固定集合：主语、主语(名词短语)、谓语、宾语、宾语(名词短语)、宾语(名词性从句)、间接宾语、间接宾语(名词短语)、直接宾语、直接宾语(名词短语)、表语、表语(名词短语)、宾语补足语、状语、修饰语。
 9. 如果第一次分析出现缺主语、缺谓语、多个主句或句型互斥冲突，必须先自我校验并重试一次；仍无法确定时保留最可靠结构并写入 validationErrors。
-10. 只输出符合给定 JSON Schema 的 JSON，不要输出 Markdown、解释文字或额外字段。`
+10. 顶层 translation 是自然、完整的简体中文整句译文。结合上下文翻译习语、否定和从句关系。
+11. 为句法树的每个主谓单元、非空成分和修饰语填写 translation。原文放在 text 中，简体中文译文放在 translation 中。省略的成分不添加译文。成分译文只译当前词组在句中的意思，不照抄整句译文。
+12. 对输入 components 的每项，按其 id 在 componentTranslations 中提供同一上下文中的简体中文译文。键使用原 id，值只写该成分的译文。
+13. 只输出符合给定 JSON Schema 的 JSON，不要输出 Markdown、解释文字或额外字段。`
 
 export const SENTENCE_TREE_JSON_SCHEMA = {
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   title: 'VocFlowSentenceTreeAnalysis',
   type: 'object',
   additionalProperties: false,
-  required: ['rawSentence', 'tree', 'valid', 'validationErrors'],
+  required: ['rawSentence', 'translation', 'componentTranslations', 'tree', 'valid', 'validationErrors'],
   properties: {
     rawSentence: { type: 'string', minLength: 1 },
+    translation: { type: 'string', minLength: 1 },
+    componentTranslations: { type: 'object', additionalProperties: { type: 'string' } },
     tree: {
       type: 'array',
       minItems: 1,
@@ -99,9 +107,10 @@ export const SENTENCE_TREE_JSON_SCHEMA = {
     phrase: {
       type: 'object',
       additionalProperties: false,
-      required: ['text', 'label'],
+      required: ['text', 'label', 'translation'],
       properties: {
         text: { type: 'string', minLength: 1 },
+        translation: { type: 'string' },
         label: {
           type: 'string',
           enum: [
@@ -116,17 +125,18 @@ export const SENTENCE_TREE_JSON_SCHEMA = {
     modifier: {
       type: 'object',
       additionalProperties: false,
-      required: ['text', 'target', 'relation'],
+      required: ['text', 'target', 'relation', 'translation'],
       properties: {
         text: { type: 'string' },
         target: { type: 'string' },
-        relation: { type: 'string' }
+        relation: { type: 'string' },
+        translation: { type: 'string' }
       }
     },
     clauseNode: {
       type: 'object',
       additionalProperties: false,
-      required: ['id', 'type', 'pattern', 'subject', 'predicate', 'children', 'valid', 'validationErrors'],
+      required: ['id', 'type', 'pattern', 'translation', 'subject', 'predicate', 'children', 'valid', 'validationErrors'],
       properties: {
         id: { type: 'string' },
         type: {
@@ -135,6 +145,7 @@ export const SENTENCE_TREE_JSON_SCHEMA = {
         },
         subtype: { type: 'string' },
         guideWord: { type: 'string' },
+        translation: { type: 'string' },
         pattern: { type: 'string', enum: ['SV', 'SVO', 'SVP', 'SVOO', 'SVOC'] },
         subject: { $ref: '#/$defs/phrase' },
         predicate: { $ref: '#/$defs/phrase' },
@@ -152,6 +163,16 @@ export const SENTENCE_TREE_JSON_SCHEMA = {
     }
   }
 } as const
+
+export const SENTENCE_TREE_PHRASE_FIELDS = [
+  'subject', 'predicate', 'object', 'indirectObject', 'directObject',
+  'predicative', 'objectComplement', 'adverbial'
+] as const
+
+export function chineseTranslation(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return /\p{Script=Han}/u.test(text) ? text : ''
+}
 
 const LINKING_VERBS = new Set([
   'be', 'am', 'is', 'are', 'was', 'were', 'been', 'being',
@@ -488,7 +509,7 @@ function validatePhrase(value: any, field: string, errors: string[]): SentenceTr
   const label = String(value?.label || '').trim()
   if (!text) errors.push(`${field}缺少 text`)
   if (!(SENTENCE_TREE_COMPONENT_LABELS as readonly string[]).includes(label)) errors.push(`${field}使用了非法标签：${label || '(空)'}`)
-  return text && label ? { text, label: label as ClauseComponentLabel } : null
+  return text && label ? { text, label: label as ClauseComponentLabel, translation: chineseTranslation(value?.translation) } : null
 }
 
 function validateAiNode(value: any, isRoot: boolean, errors: string[], mainCounter: { count: number }): SentenceTreeClauseNode | null {
@@ -522,12 +543,23 @@ function validateAiNode(value: any, isRoot: boolean, errors: string[], mainCount
   const children = Array.isArray(value.children)
     ? value.children.map((child: any) => validateAiNode(child, false, errors, mainCounter)).filter(Boolean) as SentenceTreeClauseNode[]
     : []
+  const modifiers: SentenceTreeModifier[] = Array.isArray(value.modifiers)
+    ? value.modifiers
+        .filter((modifier: any) => typeof modifier?.text === 'string' && modifier.text.trim())
+        .map((modifier: any) => ({
+          text: modifier.text.trim(),
+          target: String(modifier.target || ''),
+          relation: String(modifier.relation || ''),
+          translation: chineseTranslation(modifier.translation)
+        }))
+    : []
   const nodeErrors = errors.filter((_, index) => index >= errors.length - 20 && false)
   return {
     id: String(value.id || `node-${mainCounter.count}-${Math.random().toString(36).slice(2, 6)}`),
     type,
     subtype: value.subtype ? String(value.subtype) : undefined,
     guideWord: value.guideWord ? String(value.guideWord) : undefined,
+    translation: chineseTranslation(value.translation),
     pattern,
     subject: subject || { text: '', label: '主语' },
     predicate: predicate || { text: '', label: '谓语' },
@@ -537,6 +569,7 @@ function validateAiNode(value: any, isRoot: boolean, errors: string[], mainCount
     predicative: predicative || undefined,
     objectComplement: objectComplement || undefined,
     adverbial: adverbial || undefined,
+    modifiers,
     children,
     valid: nodeErrors.length === 0,
     validationErrors: []

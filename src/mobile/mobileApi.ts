@@ -1,4 +1,3 @@
-import { translateSentences } from '../lib/sentenceTranslation'
 import packageJson from '../../package.json'
 import cet4Core from '../../resources/wordbooks/cet4-core.json'
 import { stageExamFiles } from './exam/stage'
@@ -428,7 +427,6 @@ function createApi(): Record<string, any> {
     return enabledWords().filter(word => word.word.includes(value) || word.meaning_cn.includes(value)).slice(0, 30)
   }
   api.lookupWordOnline = onlineLookup
-  api.translateSelection = translateSentences
   api.requestSentenceAi = requestSentenceAi
   // 手机/网页端没有主进程 TTS：返回失败即可，渲染层会自动回退到浏览器直连音频播放。
   api.fetchTtsAudio = async () => ({ success: false, message: '浏览器在线发音' })
