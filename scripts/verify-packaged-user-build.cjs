@@ -22,7 +22,7 @@ function readJson(file, label) {
 }
 
 const ALLOWED_APP_ROOT_ENTRIES = new Set(['dist', 'dist-electron', 'node_modules', 'resources', 'package.json'])
-const ALLOWED_APP_RESOURCE_FILES = new Set(['icon.ico', 'icon.png'])
+const ALLOWED_APP_RESOURCE_FILES = new Set(['icon.ico', 'icon.png', 'apply-update.cjs'])
 const ALLOWED_IMAGE_FILES = new Set(['dist/icon.png', 'resources/icon.ico', 'resources/icon.png'])
 const IMAGE_FILE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.svg', '.ico', '.avif', '.tif', '.tiff', '.heic', '.heif'])
 const ALLOWED_WORDBOOK_FILES = new Set([
@@ -137,6 +137,7 @@ function verifyPackagedUserBuild(appRoot, options = {}) {
   const appIcon = fs.readFileSync(path.join(resolvedRoot, 'dist', 'icon.png'))
   const sourceIcon = fs.readFileSync(path.join(resolvedRoot, 'resources', 'icon.png'))
   assert(appIcon.equals(sourceIcon), '应用界面中的图标与随包图标不一致')
+  readText(path.join(resolvedRoot, 'resources', 'apply-update.cjs'), '安装更新的脚本')
   const endpointLiteral = JSON.stringify(endpoint)
   assert(main.includes(endpointLiteral), `主进程产物未写入固定云地址 ${endpoint}`)
   for (const [label, source] of [['主进程', main], ['渲染进程', renderer]]) {

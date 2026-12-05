@@ -51,6 +51,9 @@ jobs:
           pnpm run dist:user:nsis
           pnpm run package:update
 
+      - name: Verify update replaces and restarts the Windows app
+        run: node scripts/test-windows-updater.cjs release/user-nsis/win-unpacked/VocFlow.exe
+
       - name: Upload Windows assets
         uses: actions/upload-artifact@v4
         with:

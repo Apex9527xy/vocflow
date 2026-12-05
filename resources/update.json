@@ -1,10 +1,19 @@
 {
-  "version": "2.9.19",
+  "version": "2.9.20",
   "publishedAt": "2026-12-05",
-  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.19/VocFlow-2.9.19-update.zip",
+  "downloadUrl": "https://github.com/Apex9527xy/vocflow/releases/download/v2.9.20/VocFlow-2.9.20-update.zip",
   "sha256": "",
   "payloadDir": "payload",
   "releaseNotes": [
+    {
+      "version": "2.9.20",
+      "date": "2026-12-05",
+      "title": "VocFlow 2.9.20",
+      "items": [
+        "修复 Windows 点击重启并安装后仍然运行旧版的问题。",
+        "更新器确认新版文件准备就绪后再关闭应用，并检查替换后的版本。"
+      ]
+    },
     {
       "version": "2.9.19",
       "date": "2026-12-05",

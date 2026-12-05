@@ -35,6 +35,7 @@ files:
   - dist
   - resources/icon.png
   - resources/icon.ico
+  - resources/apply-update.cjs
   - "!**/*.map"
   - "!**/*.log"
   - "!**/.env*"

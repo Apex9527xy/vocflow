@@ -1,9 +1,9 @@
 import { app } from 'electron'
 import type { IpcMain, WebContents } from 'electron'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -335,75 +335,6 @@ async function updateState(force = false, signal?: AbortSignal): Promise<UpdateS
   }
 }
 
-function writeUpdaterScript(directory: string): string {
-  const scriptPath = join(directory, 'apply-update.ps1')
-  const script = `param([int]$TargetPid,[string]$Source,[string]$Destination,[string]$Executable)
-$ErrorActionPreference = 'Stop'
-$log = Join-Path $env:TEMP 'vocflow-update.log'
-function Log-Update([string]$Message) {
-  Add-Content -LiteralPath $log -Value ((Get-Date).ToString('s') + ' ' + $Message) -Encoding UTF8
-}
-Log-Update ("updater started; target pid=" + $TargetPid)
-for ($i = 0; $i -lt 180; $i++) {
-  if (-not (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 500
-}
-if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {
-  Log-Update 'target process did not exit'
-  exit 3
-}
-Start-Sleep -Milliseconds 800
-$sourceApp = Join-Path $Source 'resources\\app'
-$destinationApp = Join-Path $Destination 'resources\\app'
-$resourcesDir = Split-Path -Parent $destinationApp
-$staging = Join-Path $resourcesDir ('.app-update-' + [guid]::NewGuid().ToString('N'))
-$backup = Join-Path $resourcesDir ('.app-backup-' + [guid]::NewGuid().ToString('N'))
-$originalMoved = $false
-$newInstalled = $false
-try {
-  if (-not (Test-Path -LiteralPath (Join-Path $sourceApp 'package.json'))) { throw 'source package.json missing' }
-  if (-not (Test-Path -LiteralPath $resourcesDir)) { throw 'destination resources directory missing' }
-  Get-ChildItem -LiteralPath $resourcesDir -Directory -Filter '.app-backup-*' -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -ne $backup } |
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-  Copy-Item -LiteralPath $sourceApp -Destination $staging -Recurse -Force
-  if (Test-Path -LiteralPath $destinationApp) {
-    Move-Item -LiteralPath $destinationApp -Destination $backup
-    $originalMoved = $true
-  }
-  Move-Item -LiteralPath $staging -Destination $destinationApp
-  $newInstalled = $true
-  $exe = Join-Path $Destination $Executable
-  if (-not (Test-Path -LiteralPath $exe)) { throw 'application executable missing' }
-  Start-Process -FilePath $exe -WorkingDirectory $Destination
-  Log-Update 'update installed and application restarted'
-  if ($originalMoved) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
-} catch {
-  Log-Update ('update failed: ' + $_.Exception.ToString())
-  if ($originalMoved) {
-    if ($newInstalled -and (Test-Path -LiteralPath $destinationApp)) {
-      Remove-Item -LiteralPath $destinationApp -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if (Test-Path -LiteralPath $backup) {
-      Move-Item -LiteralPath $backup -Destination $destinationApp -Force
-    }
-  }
-  $exe = Join-Path $Destination $Executable
-  if (Test-Path -LiteralPath $exe) {
-    Start-Process -FilePath $exe -WorkingDirectory $Destination
-  }
-  exit 1
-} finally {
-  $workspace = Split-Path -Parent $PSCommandPath
-  if ((Split-Path -Leaf $workspace) -like 'vocflow-download-*') {
-    Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
-  }
-}
-`
-  writeFileSync(scriptPath, `\uFEFF${script}`, 'utf8')
-  return scriptPath
-}
-
 const inflate = promisify(inflateRaw)
 
 async function unzipBufferToDir(buffer: Buffer, destDir: string, signal: AbortSignal): Promise<void> {
@@ -504,27 +435,46 @@ async function downloadToFile(
   return writeArchive(Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>), destFile, bytes, signal, report)
 }
 
-async function launchUpdater(directory: string, source: string, destination: string, executable: string): Promise<void> {
-  const scriptPath = writeUpdaterScript(directory)
+async function launchUpdater(update: PreparedUpdate): Promise<void> {
+  const { directory, payload, appRoot, version } = update
+  const attempt = randomUUID()
+  const scriptPath = join(directory, 'apply-update.cjs')
+  const readyPath = join(directory, `updater-${attempt}-ready`)
+  const errorPath = join(directory, `updater-${attempt}-error`)
+  const commitPath = join(directory, `updater-${attempt}-commit`)
+  await copyFile(join(app.getAppPath(), 'resources', 'apply-update.cjs'), scriptPath)
+
   await new Promise<void>((resolveLaunch, rejectLaunch) => {
-    const child = spawn('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy', 'Bypass',
-      '-File', scriptPath,
-      '-TargetPid', String(process.pid),
-      '-Source', source,
-      '-Destination', destination,
-      '-Executable', executable
-    ], {
+    const child = spawn(process.execPath, [scriptPath, String(process.pid), payload, appRoot, basename(process.execPath), version, attempt], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       detached: true,
       stdio: 'ignore',
       windowsHide: true
     })
-    child.once('spawn', () => {
+    let finished = false
+    function finish(error?: Error): void {
+      if (finished) return
+      finished = true
+      clearInterval(poll)
+      clearTimeout(timeout)
       child.unref()
-      resolveLaunch()
+      if (error) rejectLaunch(error)
+      else resolveLaunch()
+    }
+    const poll = setInterval(() => {
+      if (!existsSync(readyPath)) return
+      clearInterval(poll)
+      clearTimeout(timeout)
+      void writeFile(commitPath, 'install', { flag: 'wx' }).then(() => finish(), (error: Error) => finish(error))
+    }, 100)
+    const timeout = setTimeout(() => finish(new Error('安装程序未能在 60 秒内就绪')), 60_000)
+    child.once('error', finish)
+    child.once('exit', code => {
+      if (finished) return
+      void readFile(errorPath, 'utf8').catch(() => '').then(detail => {
+        finish(new Error(detail || `安装程序提前退出（退出码 ${code}）`))
+      })
     })
-    child.once('error', rejectLaunch)
   })
 }
 
@@ -532,6 +482,7 @@ interface PreparedUpdate {
   directory: string
   payload: string
   appRoot: string
+  version: string
 }
 
 export function registerUpdateHandlers(ipcMain: IpcMain): void {
@@ -616,7 +567,7 @@ export function registerUpdateHandlers(ipcMain: IpcMain): void {
         throw new Error('更新包缺少应用主进程文件。')
       }
       signal.throwIfAborted()
-      prepared = { directory, payload, appRoot }
+      prepared = { directory, payload, appRoot, version: manifest.version }
       report('ready', '更新已准备好，重启后完成安装。')
       return { success: true, message: progress.message }
     } catch (error) {
@@ -686,7 +637,7 @@ export function registerUpdateHandlers(ipcMain: IpcMain): void {
     }
     report('installing', '正在重启 VocFlow 完成安装…')
     try {
-      await launchUpdater(prepared.directory, prepared.payload, prepared.appRoot, basename(process.execPath))
+      await launchUpdater(prepared)
       prepared = null
       setTimeout(() => app.quit(), 900)
       return { success: true, message: progress.message }
